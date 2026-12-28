@@ -5,10 +5,8 @@ import { runGate1 } from "./gates/gate1.js";
 import { runGate2 } from "./gates/gate2.js";
 import { runGate3 } from "./gates/gate3.js";
 import { runGate4 } from "./gates/gate4.js";
+import { collectAdvisories, resolveWaivers, runGate5Evolution } from "./gates/gate5.js";
 import { exploreAll } from "./explore.js";
-
-const MAX_DEPS = 4;
-const MAX_EFFECTS = 6;
 
 const STAGE_TITLES = {
   1: "Fix pure-code boundaries & imports",
@@ -33,7 +31,10 @@ function importsOf(src) {
   return [...strip(src).matchAll(re)].map((m) => m[1] ?? m[2]);
 }
 
-export async function runCheck(root = process.cwd()) {
+export async function runCheck(
+  root = process.cwd(),
+  { today = new Date().toISOString().slice(0, 10) } = {},
+) {
   const rawErrors = [];
   const emptyFixtures = [];
   const unusedFiles = [];
@@ -44,6 +45,7 @@ export async function runCheck(root = process.cwd()) {
     if (gate === 1) hasGate1Error = true;
     rawErrors.push({ gate, msg });
   };
+
   const rel = (p) => path.relative(root, p).replaceAll("\\", "/");
   const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 
@@ -77,6 +79,7 @@ export async function runCheck(root = process.cwd()) {
 
   runGate1(ctx);
   await runGate2(ctx);
+  await runGate5Evolution(ctx);
   runGate3(ctx);
   runGate4(ctx);
 
@@ -95,43 +98,26 @@ export async function runCheck(root = process.cwd()) {
     }
   }
 
+  const activeWaivers = resolveWaivers(charter.waivers, today, fail);
+  const remainingErrors = [];
+  for (const err of rawErrors) {
+    const hit = activeWaivers.find((w) => w.gate === err.gate && err.msg.includes(w.match));
+    if (hit) hit.used = true;
+    else remainingErrors.push(err);
+  }
+
   const groupedErrors = [1, 2, 3, 4]
-    .map((g) => ({ title: STAGE_TITLES[g], items: rawErrors.filter((e) => e.gate === g).map((e) => e.msg) }))
+    .map((g) => ({
+      title: STAGE_TITLES[g],
+      items: remainingErrors.filter((e) => e.gate === g).map((e) => e.msg),
+    }))
     .filter((s) => s.items.length > 0);
 
-  const advisories = [];
-  for (const [, name, contractPath] of units) {
-    if (!fs.existsSync(contractPath)) continue;
-    const doc = readJson(contractPath);
-    const depsCount = (doc.deps ?? []).length;
-    const effectsCount = (doc.effects ?? []).length;
-    if (depsCount > MAX_DEPS) {
-      advisories.push(`High deps count: cells/${name} declares ${depsCount} deps (recommended <= ${MAX_DEPS})`);
-    }
-    if (effectsCount > MAX_EFFECTS) {
-      advisories.push(`High effects count: cells/${name} declares ${effectsCount} effects (recommended <= ${MAX_EFFECTS})`);
-    }
-  }
-  for (const candidate of splitCandidates) {
-    advisories.push(candidate);
-  }
-  if (emptyFixtures.length > 0) {
-    advisories.push(`Empty fixtures: ${emptyFixtures.join(", ")} (optional: save { state, event, context, expect } snapshots from shell/)`);
-  }
-  const unwired = cells.filter((name) => !imported.has(path.join(cellsDir, name, "core.js")));
-  if (unwired.length > 0) {
-    advisories.push(`Unwired cells: ${unwired.join(", ")} (import in shell/server.js when ready)`);
-  }
-  if (unusedFiles.length > 0) {
-    advisories.push(`Unused files: ${unusedFiles.join(", ")} (import or delete)`);
-  }
-  if (todoFiles.length > 0) {
-    advisories.push(`Starter TODOs: ${todoFiles.join(", ")} (remove line 1 once step() matches contract.json)`);
-  }
+  const advisories = collectAdvisories(ctx, { activeWaivers, splitCandidates });
 
   return {
-    ok: rawErrors.length === 0,
-    errors: rawErrors.map((e) => e.msg),
+    ok: remainingErrors.length === 0,
+    errors: remainingErrors.map((e) => e.msg),
     groupedErrors,
     advisories,
     unitCount: units.length,

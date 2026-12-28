@@ -1,14 +1,68 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-export function buildWiringSource(targetRoot = process.cwd()) {
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function schemaHashOf(doc) {
+  return createHash("sha256")
+    .update(canonicalJson({ in: doc.in ?? {}, out: doc.out ?? {} }))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+export function listUnitDirs(targetRoot = process.cwd()) {
   const cDir = path.join(targetRoot, "cells");
-  const targets = [
+  return [
     targetRoot,
     ...(fs.existsSync(cDir)
-      ? fs.readdirSync(cDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(cDir, d.name)).sort()
+      ? fs
+          .readdirSync(cDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => path.join(cDir, d.name))
+          .sort()
       : []),
   ];
+}
+
+export function readBaselineUnits(targetRoot = process.cwd()) {
+  let source = "";
+  try {
+    source = execFileSync("git", ["show", "HEAD:shell/wiring.gen.js"], {
+      cwd: targetRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    const localWiring = path.join(targetRoot, "shell", "wiring.gen.js");
+    if (fs.existsSync(localWiring)) {
+      source = fs.readFileSync(localWiring, "utf8");
+    }
+  }
+
+  const units = {};
+  const re =
+    /"([a-z][a-z0-9-]*)":\s*Object\.freeze\(\{\s*"version":\s*(\d+),\s*"schemaHash":\s*"([0-9a-f]+)"/g;
+  for (const match of source.matchAll(re)) {
+    units[match[1]] = {
+      version: Number(match[2]),
+      schemaHash: match[3],
+    };
+  }
+  return units;
+}
+
+export function buildWiringSource(targetRoot = process.cwd()) {
+  const cDir = path.join(targetRoot, "cells");
+  const targets = listUnitDirs(targetRoot);
 
   const shellDir = path.join(targetRoot, "shell");
   const imports = [];
@@ -17,18 +71,34 @@ export function buildWiringSource(targetRoot = process.cwd()) {
   const navGroups = {};
   let stepIndex = 0;
 
+  const baseline = readBaselineUnits(targetRoot);
+
   for (const dir of targets) {
     const cp = path.join(dir, "contract.json");
     if (!fs.existsSync(cp)) continue;
     const doc = JSON.parse(fs.readFileSync(cp, "utf8"));
+    const nextHash = schemaHashOf(doc);
+    const prev = baseline[doc.id];
+    const resolvedVersion =
+      prev && prev.schemaHash !== nextHash
+        ? Math.max(doc.version, prev.version + 1)
+        : doc.version;
+
+    if (resolvedVersion !== doc.version) {
+      doc.version = resolvedVersion;
+      fs.writeFileSync(cp, `${JSON.stringify(doc, null, 2)}\n`);
+    }
+
     const meta = {
-      version: doc.version,
+      version: resolvedVersion,
+      schemaHash: nextHash,
       ...(doc.nav ? { nav: doc.nav } : {}),
       in: doc.in,
       out: doc.out,
       effects: doc.effects ?? [],
       deps: doc.deps ?? [],
     };
+
     for (const ef of doc.effects ?? []) effects.add(ef);
     if (doc.nav?.group) {
       (navGroups[doc.nav.group] ??= []).push({

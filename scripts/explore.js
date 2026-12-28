@@ -2,8 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertSchema } from "../kernel/validate.js";
+import { listUnitDirs } from "./gen.js";
 
 const MAX_EXHAUSTIVE = 256;
+const MAX_STATES = 16;
 
 function pairwiseObjects(propEntries) {
   const domains = propEntries.map(([k, sub]) => [k, domainOf(sub)]);
@@ -59,6 +61,22 @@ function domainOf(schema) {
   if (!schema || typeof schema !== "object") return [null];
   if ("const" in schema) return [schema.const];
   if (Array.isArray(schema.enum)) return schema.enum;
+  if (Array.isArray(schema.oneOf) || Array.isArray(schema.anyOf)) {
+    const branches = schema.oneOf ?? schema.anyOf;
+    const seen = new Set();
+    const vals = [];
+    for (const branch of branches) {
+      for (const v of domainOf(branch)) {
+        const key = JSON.stringify(v);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        vals.push(v);
+        if (vals.length >= MAX_EXHAUSTIVE) return vals;
+      }
+    }
+    return vals.length > 0 ? vals : [null];
+  }
+
   if (schema.type === "boolean") return [true, false];
   if (schema.type === "integer") return [0, 1, -1];
   if (schema.type === "string") return ["", "sample"];
@@ -163,12 +181,7 @@ function findSplitClusters(eventTrace) {
 
 export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
   const cellsDir = path.join(root, "cells");
-  const dirs = [
-    root,
-    ...(fs.existsSync(cellsDir)
-      ? fs.readdirSync(cellsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(cellsDir, d.name))
-      : []),
-  ];
+  const dirs = listUnitDirs(root);
 
   const crashes = [];
   const unreachableStatuses = [];
@@ -190,47 +203,76 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
     const reachedStatuses = new Set();
     const reachedEffects = new Set();
     const reportedUndeclared = new Set();
+    const reportedCrashes = new Set();
     const eventTrace = new Map();
+    const events = domainOf(doc.in);
+    const combos = flagCombos(doc.deps ?? []);
     let runs = 0;
 
-    for (const event of domainOf(doc.in)) {
+    function runTransition(prevState, event, available) {
       const evKey = typeof event?.type === "string" ? event.type : JSON.stringify(event);
       if (!eventTrace.has(evKey)) {
         eventTrace.set(evKey, { effects: new Set(), depsUsed: new Set(), statuses: new Set() });
       }
       const traceEntry = eventTrace.get(evKey);
 
-      for (const available of flagCombos(doc.deps ?? [])) {
-        runs++;
-        const trackedAvailable = new Proxy(available, {
-          get(target, prop, receiver) {
-            if (typeof prop === "string" && declaredDeps.has(prop)) {
-              traceEntry.depsUsed.add(prop);
-            }
-            return Reflect.get(target, prop, receiver);
-          },
-        });
-
-        let res;
-        try {
-          res = step({}, event, { available: trackedAvailable });
-          assertSchema(doc.out, res.state, `${unit}.out`);
-        } catch (e) {
-          crashes.push(`${unit}: crashed on event=${JSON.stringify(event)} available=${JSON.stringify(available)} -> ${e.message}`);
-          continue;
-        }
-        if (typeof res.state?.status === "string") {
-          reachedStatuses.add(res.state.status);
-          traceEntry.statuses.add(res.state.status);
-        }
-        for (const ef of res.effects ?? []) {
-          const efName = typeof ef === "string" ? ef : ef?.type;
-          reachedEffects.add(efName);
-          if (typeof efName === "string") traceEntry.effects.add(efName);
-          if (!allowedEffects.has(efName) && !reportedUndeclared.has(efName)) {
-            reportedUndeclared.add(efName);
-            undeclaredEffects.push(`${unit} ${JSON.stringify(efName)}`);
+      runs++;
+      const trackedAvailable = new Proxy(available, {
+        get(target, prop, receiver) {
+          if (typeof prop === "string" && declaredDeps.has(prop)) {
+            traceEntry.depsUsed.add(prop);
           }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      let res;
+      try {
+        const stateCopy = structuredClone(prevState);
+        res = step(stateCopy, event, { available: trackedAvailable });
+        assertSchema(doc.out, res.state, `${unit}.out`);
+      } catch (e) {
+        const msg = `${unit}: crashed on prev=${JSON.stringify(prevState)} event=${JSON.stringify(event)} available=${JSON.stringify(available)} -> ${e.message}`;
+        if (!reportedCrashes.has(msg)) {
+          reportedCrashes.add(msg);
+          crashes.push(msg);
+        }
+        return null;
+      }
+
+      if (typeof res.state?.status === "string") {
+        reachedStatuses.add(res.state.status);
+        traceEntry.statuses.add(res.state.status);
+      }
+      for (const ef of res.effects ?? []) {
+        const efName = typeof ef === "string" ? ef : ef?.type;
+        reachedEffects.add(efName);
+        if (typeof efName === "string") traceEntry.effects.add(efName);
+        if (!allowedEffects.has(efName) && !reportedUndeclared.has(efName)) {
+          reportedUndeclared.add(efName);
+          undeclaredEffects.push(`${unit} ${JSON.stringify(efName)}`);
+        }
+      }
+      return res.state;
+    }
+
+    const nextStates = new Map();
+    for (const event of events) {
+      for (const available of combos) {
+        const outState = runTransition({}, event, available);
+        if (outState && typeof outState === "object" && nextStates.size < MAX_STATES) {
+          const key = JSON.stringify(outState);
+          if (key !== "{}" && !nextStates.has(key)) {
+            nextStates.set(key, outState);
+          }
+        }
+      }
+    }
+
+    for (const prevState of nextStates.values()) {
+      for (const event of events) {
+        for (const available of combos) {
+          runTransition(prevState, event, available);
         }
       }
     }

@@ -39,26 +39,16 @@ const contract = {
   deps: [],
 };
 
-const CORE_STUB = `// TODO: Match event.type→contract.in, state.status→contract.out.enum, effects→shell/effects.js, deps→context.deps; return plain data only (no I/O or mutation).
+const CORE_STUB = `// TODO: Match event.type→contract.in, state.status→contract.out.enum, effects→shell/effects.js, deps→context.available; return plain data only (no I/O or mutation).
 export function step(state, event, context) {
   return { state: { status: "ok" }, effects: [] };
 }
 `;
-
-const fixture = {
-  state: {},
-  event: { type: "ping" },
-  context: {},
-  expect: {
-    state: { status: "ok" },
-    effects: [],
-  },
-};
 
 fs.mkdirSync(path.join(cellDir, "fixtures"), { recursive: true });
 fs.writeFileSync(path.join(cellDir, "contract.json"), `${JSON.stringify(contract, null, 2)}\n`);
 fs.writeFileSync(path.join(cellDir, "core.js"), CORE_STUB);
 generateAll();
 
-console.log(`Created cells/${name}/ (contract.json, core.js, fixtures/basic.json).`);
+console.log(`Created cells/${name}/ (contract.json, core.js, fixtures/).`);
 console.log("Run: node scripts/check.js");

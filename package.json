@@ -1,6 +1,17 @@
-{
-  "name": "century-poc",
-  "private": true,
-  "type": "module",
-  "dependencies": {}
-}
+  {
+    "name": "century-poc",
+    "private": true,
+    "type": "module",
+    "charter": {
+      "shellAllowlist": ["jose"],
+      "waivers": [
+        {
+          "gate": 2,
+          "match": "Unreachable out.status: comments \"unavailable\"",
+          "reason": "Temporary fallback during comments rollout",
+          "expires": "2027-01-15"
+        }
+      ]
+    },
+    "dependencies": {}
+  }

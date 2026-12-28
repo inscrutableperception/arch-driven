@@ -6,6 +6,7 @@ import { step as step_2 } from "../cells/transcript/core.js";
 export const UNITS = Object.freeze({
   "catalog": Object.freeze({
   "version": 1,
+  "schemaHash": "6c2bfb87f9c3ade4",
   "in": {
     "type": "object",
     "additionalProperties": false,
@@ -38,6 +39,7 @@ export const UNITS = Object.freeze({
   }),
   "comments": Object.freeze({
   "version": 1,
+  "schemaHash": "6c2bfb87f9c3ade4",
   "in": {
     "type": "object",
     "additionalProperties": false,
@@ -70,6 +72,7 @@ export const UNITS = Object.freeze({
   }),
   "transcript": Object.freeze({
   "version": 1,
+  "schemaHash": "6c2bfb87f9c3ade4",
   "in": {
     "type": "object",
     "additionalProperties": false,

@@ -11,11 +11,11 @@ A self-policing application architecture built around isolated vertical feature 
 │   ├── contract.json     #   Boundary schema (in, out, effects, deps, optional nav)
 │   ├── core.js           #   Deterministic step(prevState, event, context) transition
 │   └── fixtures/         #   Saved { state, event, context, expect } traffic captures
-├── kernel/               # Pure helpers on in-memory data, reusable by shell/, scripts/, and cells/
+├── kernel/               # Pure helpers on in-memory data, reusable by shell/ and scripts/ (upcast.js handles v1..v(N-1) events; cells/*/core.js imports only local contract.json)
 ├── shell/                # Only layer touching host I/O (HTTP, disk, DB, OS) or nondeterministic inputs (env, clock, RNG)
 │   ├── server.js         #   HTTP request/response, SIGTERM/SIGINT, dispatches cells via wiring.gen.js
 │   ├── effects.js        #   Runs declared effects (DB, disk, HTTP requests, OS calls, env, clock, RNG)
-│   └── wiring.gen.js     #   Generated UNITS (contracts + step), ALL_EFFECTS, and NAV (do not hand-edit)
+│   └── wiring.gen.js     #   Generated UNITS (contracts, schemaHash + step), ALL_EFFECTS, and NAV (do not hand-edit)
 ├── deploy/               # Linux host setup: systemd unit, env.example (no secrets), setup-host.sh
 └── scripts/              # Standalone CLI checks, codegen, scaffolding, and tests
 ```
@@ -48,7 +48,7 @@ Edit `contract.json` to define `in`, `out`, `effects`, `deps`, and optional `nav
 node scripts/gen.js
 ```
 
-`shell/server.js` imports `{ UNITS, ALL_EFFECTS }` from `./wiring.gen.js` (each unit bundles its contract schemas, `effects`, `deps`, and `step` function) and validates payloads with `kernel/validate.js`.
+When `in` or `out` changes relative to `HEAD:shell/wiring.gen.js` (or the local copy outside Git), `node scripts/gen.js` auto-bumps integer `version` in `contract.json` and records the new `schemaHash`. `shell/server.js` imports `{ UNITS, ALL_EFFECTS }` from `./wiring.gen.js` (each unit bundles its contract schemas, `version`, `schemaHash`, `effects`, `deps`, and `step` function) and validates payloads with `kernel/validate.js`.
 
 ### 3. Run the single architectural gate
 
@@ -56,14 +56,14 @@ node scripts/gen.js
 node scripts/check.js
 ```
 
-Runs four ordered stages plus automated state-space exploration (`scripts/explore.js`), grouping blocking errors into numbered steps and reporting non-blocking advisories at the end:
+Runs four ordered stages plus two-pass state-space exploration (`scripts/explore.js`), grouping blocking errors into numbered steps and reporting non-blocking advisories at the end:
 
 1. **Pure-code boundaries & imports:** Blocks host I/O and nondeterministic globals (`Date`, `Math.random`, `fetch`, `node:fs`, `process.env`) and cross-cell imports in pure code.
-2. **Contracts, saved fixtures & state exploration:** Validates schemas, replays saved `fixtures/*.json` snapshots, and explores exhaustive/pairwise input + `deps` flag combinations to verify every `out.status` and declared `effect` is reachable and no cell emits an undeclared effect.
+2. **Contracts, schema evolution, fixtures & exploration:** Validates schemas, flags unbumped `in`/`out` edits against the baseline `schemaHash` until `node scripts/gen.js` runs, checks `kernel/upcast.js` for `version > 1`, replays `fixtures/*.json`, runs two-pass exploration (including `oneOf`/`anyOf` branches and `deps` flags), and enforces `charter.waivers` expiration dates.
 3. **Codegen sync:** Ensures `shell/wiring.gen.js` matches all `contract.json` files.
 4. **Shell wiring & hygiene:** Verifies `shell/server.js` exists, `shell/effects.js` exports handlers matching declared effects, and no dangling references remain.
 
-Non-blocking advisories highlight high `deps` (`> 4`) or `effects` (`> 6`) counts, disconnected event clusters labeled `(cell candidate)` or `(ui candidate)`, empty `fixtures/`, and unused files.
+Non-blocking advisories highlight high `deps` (`> 4`) or `effects` (`> 6`) counts across all discovered units, `shell/server.js` or `shell/effects.js` files exceeding `200` code lines or `20` branches, active or unused `charter.waivers`, disconnected event clusters labeled `(cell candidate)` or `(ui candidate)`, empty `fixtures/`, and unused files.
 
 ### 4. Run harness tests
 
@@ -88,4 +88,3 @@ node --test
 ```
 
 Save cell captures under `cells/<name>/fixtures/`, then run `node scripts/check.js` to verify replay.
-EOF
