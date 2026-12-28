@@ -2,6 +2,14 @@
     "name": "century-poc",
     "private": true,
     "type": "module",
+    "scripts": {
+      "dev": "node shell/server.js",
+      "start": "node shell/server.js",
+      "build": "node --check shell/server.js",
+      "lint": "node --check shell/server.js",
+      "check": "node scripts/check.js",
+      "test": "node --test"
+    },
     "charter": {
       "shellAllowlist": ["jose"],
       "waivers": [
