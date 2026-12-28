@@ -108,6 +108,7 @@ export async function runCheck(
 
   const groupedErrors = [1, 2, 3, 4]
     .map((g) => ({
+      gate: g,
       title: STAGE_TITLES[g],
       items: remainingErrors.filter((e) => e.gate === g).map((e) => e.msg),
     }))
@@ -126,20 +127,32 @@ export async function runCheck(
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const res = await runCheck();
-  if (!res.ok) {
-    console.error(styleText("red", `CHARTER check failed (${res.errors.length} error${res.errors.length === 1 ? "" : "s"}):`));
-    res.groupedErrors.forEach((stage, i) => {
-      console.error(styleText("red", `\n${i + 1}. ${stage.title}`));
-      for (const item of stage.items) console.error(styleText("red", `  - ${item}`));
-    });
+  const isInteractive =
+    process.stdin.isTTY &&
+    process.stdout.isTTY &&
+    !process.argv.includes("--no-interactive");
+
+  if (isInteractive && (res.errors.length > 0 || res.advisories.length > 0)) {
+    const { runInteractiveGuide } = await import("./guide.js");
+    const wroteWaiver = await runInteractiveGuide(res, process.cwd());
+    const finalRes = wroteWaiver ? await runCheck() : res;
+    if (!finalRes.ok) process.exit(1);
   } else {
-    console.log(styleText("green", `CHARTER check passed (${res.unitCount} contracts verified).`));
-  }
+    if (!res.ok) {
+      console.error(styleText("red", `CHARTER check failed (${res.errors.length} error${res.errors.length === 1 ? "" : "s"}):`));
+      res.groupedErrors.forEach((stage) => {
+        console.error(styleText("red", `\n${stage.gate}. ${stage.title}`));
+        for (const item of stage.items) console.error(styleText("red", `  - ${item}`));
+      });
+    } else {
+      console.log(styleText("green", `CHARTER check passed (${res.unitCount} contracts verified).`));
+    }
 
-  if (res.advisories.length > 0) {
-    console.warn(styleText("yellow", `\nAdvisories (non-blocking):`));
-    for (const a of res.advisories) console.warn(styleText("yellow", `  - ${a}`));
-  }
+    if (res.advisories.length > 0) {
+      console.warn(styleText("yellow", `\nAdvisories (non-blocking):`));
+      for (const a of res.advisories) console.warn(styleText("yellow", `  - ${a}`));
+    }
 
-  if (!res.ok) process.exit(1);
+    if (!res.ok) process.exit(1);
+  }
 }
