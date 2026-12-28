@@ -1,0 +1,33 @@
+{
+  "id": "catalog",
+  "version": 1,
+  "in": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "type"
+    ],
+    "properties": {
+      "type": {
+        "type": "string"
+      }
+    }
+  },
+  "out": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "status"
+    ],
+    "properties": {
+      "status": {
+        "type": "string",
+        "enum": [
+          "ok"
+        ]
+      }
+    }
+  },
+  "effects": [],
+  "deps": []
+}

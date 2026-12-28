@@ -1,0 +1,32 @@
+[Unit]
+Description=arch-driven web server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=archdriven
+Group=archdriven
+WorkingDirectory=/srv/arch-driven/current
+ExecStart=/usr/bin/node shell/server.js
+
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=DB_PATH=/var/lib/arch-driven/events.sqlite
+Environment=NODE_OPTIONS=--experimental-sqlite
+EnvironmentFile=-/etc/arch-driven/env
+
+Restart=on-failure
+RestartSec=2s
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+
+StateDirectory=arch-driven
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
