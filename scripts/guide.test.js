@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   addDaysIso,
+  appendForbiddenGlobal,
+  appendPureGlobal,
   appendWaiver,
   buildMenuEntries,
   explainMessage,
+  extractUnknownGlobal,
   formatEntryDetail,
   formatReport,
-} from "./check.js";
+} from "./guide-core.js";
 
 test("buildMenuEntries preserves real gate numbers and marks waiver eligibility", () => {
   const entries = buildMenuEntries({
@@ -133,4 +136,37 @@ test("appendWaiver returns a new package object without mutating input and rejec
     () => appendWaiver(originalPkg, errorEntry, { reason: "Valid", expires: "2027-02-30" }),
     /valid YYYY-MM-DD date/,
   );
+});
+
+test("guide-core handles unknown global classification helpers without mutating input", () => {
+  assert.equal(extractUnknownGlobal(`cells/demo/core.js: unknown global "MyCustomHelper"`), "MyCustomHelper");
+  assert.equal(extractUnknownGlobal(`cells/demo/core.js: forbidden "Date"`), null);
+
+  const entries = buildMenuEntries({
+    groupedErrors: [
+      {
+        gate: 1,
+        title: "Fix pure-code boundaries & imports",
+        items: [`cells/demo/core.js: unknown global "MyCustomHelper"`],
+      },
+    ],
+    advisories: [],
+  });
+  assert.equal(entries[0].unknownGlobal, "MyCustomHelper");
+  assert.equal(entries[0].canClassifyGlobal, true);
+  assert.equal(entries[0].canWaive, true);
+
+  const basePkg = { name: "century-poc", charter: { pureGlobals: [], forbiddenGlobals: ["BadOne"] } };
+  const addedPure = appendPureGlobal(basePkg, "BadOne");
+  assert.deepEqual(basePkg.charter.pureGlobals, []);
+  assert.deepEqual(basePkg.charter.forbiddenGlobals, ["BadOne"]);
+  assert.deepEqual(addedPure.nextPkg.charter.pureGlobals, ["BadOne"]);
+  assert.deepEqual(addedPure.nextPkg.charter.forbiddenGlobals, []);
+
+  const addedDeny = appendForbiddenGlobal(addedPure.nextPkg, "BadOne");
+  assert.deepEqual(addedDeny.nextPkg.charter.pureGlobals, []);
+  assert.deepEqual(addedDeny.nextPkg.charter.forbiddenGlobals, ["BadOne"]);
+
+  assert.throws(() => appendPureGlobal(basePkg, "123-invalid"), /Invalid global identifier/);
+  assert.throws(() => appendForbiddenGlobal(basePkg, ""), /Invalid global identifier/);
 });

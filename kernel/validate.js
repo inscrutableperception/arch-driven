@@ -1,3 +1,43 @@
+const MAX_PATTERN_CACHE = 256;
+const MAX_PATTERN_LENGTH = 512;
+const patternCache = new Map();
+
+// Detects obvious catastrophic backtracking shapes (nested quantifiers on grouped expressions).
+const UNSAFE_QUANTIFIER_RE = /\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,?\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,?\d*\})/;
+
+export function checkSafePattern(pattern) {
+  if (typeof pattern !== "string") return { ok: false, error: "pattern must be a string" };
+  if (pattern.length > MAX_PATTERN_LENGTH) {
+    return { ok: false, error: `pattern exceeds max length ${MAX_PATTERN_LENGTH}` };
+  }
+  if (UNSAFE_QUANTIFIER_RE.test(pattern)) {
+    return { ok: false, error: `unsafe regex pattern (nested quantifiers risk ReDoS): ${pattern}` };
+  }
+  const cached = patternCache.get(pattern);
+  if (cached) return { ok: true, regex: cached };
+  try {
+    const regex = new RegExp(pattern);
+    if (patternCache.size >= MAX_PATTERN_CACHE) {
+      const oldest = patternCache.keys().next().value;
+      patternCache.delete(oldest);
+    }
+    patternCache.set(pattern, regex);
+    return { ok: true, regex };
+  } catch (err) {
+    return { ok: false, error: `invalid regex pattern ${JSON.stringify(pattern)}: ${err.message}` };
+  }
+}
+
+export function deepFreeze(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  for (const key of Object.keys(value)) {
+    deepFreeze(value[key], seen);
+  }
+  return Object.freeze(value);
+}
+
 export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value !== null && typeof value === "object") {
@@ -16,7 +56,6 @@ export function validateSchema(schema, value, where = "value") {
     if (matches !== 1) {
       errs.push(`${where}: expected exactly 1 oneOf branch match (matched ${matches})`);
     }
-    return errs;
   }
 
   if (Array.isArray(schema.anyOf)) {
@@ -24,7 +63,6 @@ export function validateSchema(schema, value, where = "value") {
     if (matches < 1) {
       errs.push(`${where}: expected at least 1 anyOf branch match`);
     }
-    return errs;
   }
 
   if ("const" in schema && value !== schema.const) {
@@ -43,7 +81,10 @@ export function validateSchema(schema, value, where = "value") {
   } else if (schema.type === "string" && typeof value !== "string") errs.push(`${where}: expected string`);
   else if (schema.type === "boolean" && typeof value !== "boolean") errs.push(`${where}: expected boolean`);
   else if (schema.type === "array") {
-    if (!Array.isArray(value)) return [`${where}: expected array`];
+    if (!Array.isArray(value)) {
+      errs.push(`${where}: expected array`);
+      return errs;
+    }
     if (typeof schema.minItems === "number" && value.length < schema.minItems) {
       errs.push(`${where}: expected array length >= ${schema.minItems}`);
     }
@@ -63,14 +104,26 @@ export function validateSchema(schema, value, where = "value") {
     }
     value.forEach((v, i) => errs.push(...validateSchema(schema.items, v, `${where}[${i}]`)));
   } else if (schema.type === "object") {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return [`${where}: expected object`];
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      errs.push(`${where}: expected object`);
+      return errs;
+    }
     for (const k of schema.required ?? []) {
       if (!Object.hasOwn(value, k)) errs.push(`${where}: missing key "${k}"`);
     }
     const props = schema.properties ?? {};
+    const extraSchema =
+      schema.additionalProperties && typeof schema.additionalProperties === "object"
+        ? schema.additionalProperties
+        : null;
     for (const [k, v] of Object.entries(value)) {
-      if (Object.hasOwn(props, k)) errs.push(...validateSchema(props[k], v, `${where}.${k}`));
-      else if (schema.additionalProperties === false) errs.push(`${where}: unexpected key "${k}"`);
+      if (Object.hasOwn(props, k)) {
+        errs.push(...validateSchema(props[k], v, `${where}.${k}`));
+      } else if (schema.additionalProperties === false) {
+        errs.push(`${where}: unexpected key "${k}"`);
+      } else if (extraSchema) {
+        errs.push(...validateSchema(extraSchema, v, `${where}.${k}`));
+      }
     }
   }
 
@@ -89,8 +142,10 @@ export function validateSchema(schema, value, where = "value") {
     if (typeof schema.maxLength === "number" && value.length > schema.maxLength) {
       errs.push(`${where}: expected length <= ${schema.maxLength}`);
     }
-    if (typeof schema.pattern === "string" && !new RegExp(schema.pattern).test(value)) {
-      errs.push(`${where}: failed pattern ${schema.pattern}`);
+    if (typeof schema.pattern === "string") {
+      const checked = checkSafePattern(schema.pattern);
+      if (!checked.ok) errs.push(`${where}: ${checked.error}`);
+      else if (!checked.regex.test(value)) errs.push(`${where}: failed pattern ${schema.pattern}`);
     }
   }
   return errs;

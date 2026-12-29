@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { canonicalJson, validateSchema } from "./validate.js";
+import { canonicalJson, deepFreeze, validateSchema } from "./validate.js";
 import { upcast, upcastTo } from "./upcast.js";
 
 export { canonicalJson };
@@ -128,10 +128,12 @@ export function replayLog(envelopes, units, { upcastFn = upcast, available = {} 
     }
 
     const prevState = Object.hasOwn(states, envelope.unitId) ? states[envelope.unitId] : {};
-    const stepInput = structuredClone(prevState);
+    const stepInput = deepFreeze(structuredClone(prevState));
+    const frozenEvent = deepFreeze(structuredClone(event));
+    const frozenContext = deepFreeze({ available: structuredClone(available) });
     let res;
     try {
-      res = unit.step(stepInput, event, { available });
+      res = unit.step(stepInput, frozenEvent, frozenContext);
     } catch (err) {
       return { ok: false, seq, error: `seq ${seq}: step threw -> ${err.message}` };
     }

@@ -1,59 +1,174 @@
-// Gate 1 (Boundaries & Purity): Blocks impure globals, enforces one-way imports, and checks shell adapter packages.
+// Gate 1 (Boundaries & Purity): Tokenizer-based purity checks, 3-tier global classifier
+// (read-only bare node:vm realm probe), strict kernel node:crypto allowlist, and one-way imports.
 
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
+import { analyzePureTokens, tokenize } from "../tokenize.js";
 
-const FORBIDDEN = [
-  ["Date", /\bDate\b/],
-  ["performance.now", /\bperformance\.now\b/],
-  ["Math.random", /\bMath\.random\b/],
-  ["crypto.randomUUID", /\brandomUUID\b/],
-  ["fetch", /\bfetch\s*\(/],
-  ["node:fs", /["'](?:node:)?fs(?:\/promises)?["']/],
-  ["node:http", /["'](?:node:)?http2?["']/],
-  ["process.env", /\bprocess\.env\b/],
-  ["process global", /\bprocess\.(?:hrtime|pid|ppid|cwd|chdir|exit|kill|uptime|memoryUsage|nextTick|stdout|stderr|stdin|argv|version|versions)\b/],
-  ["globalThis", /\bglobalThis\b/],
-  ["timer", /\b(?:setTimeout|setInterval|setImmediate|queueMicrotask)\b/],
-  ["eval", /\beval\s*\(/],
-  ["Function constructor", /\bnew\s+Function\b/],
-  ["require", /\brequire\s*\(/],
-  ["createRequire", /\bcreateRequire\b/],
-  ["dynamic import", /\bimport\s*\(\s*(?!["'])/],
-  ["non-deterministic crypto", /\b(?:generateKeyPair|generateKeyPairSync|generatePrime|generatePrimeSync|randomBytes|randomInt|randomFill|randomFillSync|diffieHellman|webcrypto|subtle)\b/],
+// Explicitly denied globals: overrides even bare node:vm realm intrinsics.
+export const DENY_GLOBALS = new Set([
+  // Nondeterministic / dynamic / locale-sensitive ECMAScript intrinsics in bare node:vm
+  "Date", "eval", "Function", "globalThis", "Intl", "Atomics", "SharedArrayBuffer",
+  "FinalizationRegistry", "WeakRef", "WebAssembly", "Proxy", "Reflect", "console",
+  // Known host globals
+  "process", "fetch", "performance", "crypto",
+  "setTimeout", "setInterval", "setImmediate", "clearTimeout", "clearInterval", "clearImmediate", "queueMicrotask",
+  "require", "module", "exports", "Buffer",
+  "WebSocket", "Worker", "BroadcastChannel", "MessageChannel", "MessagePort",
+  "AbortController", "AbortSignal", "EventSource", "XMLHttpRequest",
+  "Request", "Response", "Headers",
+  "navigator", "window", "document", "self", "localStorage", "sessionStorage", "indexedDB", "location", "history",
+  "global", "__filename", "__dirname",
+]);
+
+// Pre-seeded pure ECMAScript globals permitted silently in pure code.
+export const PURE_GLOBALS = new Set([
+  "Array", "ArrayBuffer", "BigInt", "BigInt64Array", "BigUint64Array", "Boolean", "DataView",
+  "Error", "AggregateError", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
+  "Float32Array", "Float64Array", "Infinity", "Int8Array", "Int16Array", "Int32Array",
+  "Iterator", "JSON", "Map", "Math", "NaN", "Number", "Object", "Promise", "RegExp", "Set",
+  "String", "Symbol", "Uint8Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array",
+  "WeakMap", "WeakSet", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent",
+  "escape", "isFinite", "isNaN", "parseFloat", "parseInt", "undefined", "unescape",
+  "structuredClone", "URL", "URLSearchParams", "TextEncoder", "TextDecoder",
+]);
+
+const FORBIDDEN_MEMBER_ACCESS = [
+  { object: "Math", prop: "random", label: "Math.random" },
+  { object: "performance", prop: "now", label: "performance.now" },
+  { object: "process", prop: "env", label: "process.env" },
+  { object: "process", prop: "getBuiltinModule", label: "process.getBuiltinModule" },
+  { object: "process", prop: "binding", label: "process.binding" },
+  { object: "process", prop: "dlopen", label: "process.dlopen" },
 ];
+
+const KERNEL_CRYPTO_ALLOWLIST = new Set(["createHash"]);
+
+let cachedVmGlobals = null;
+export function getBareVmGlobals() {
+  if (!cachedVmGlobals) {
+    const names = vm.runInNewContext("Object.getOwnPropertyNames(globalThis)");
+    cachedVmGlobals = new Set(names);
+  }
+  return cachedVmGlobals;
+}
+
+export function classifyGlobal(
+  name,
+  {
+    pureAllowlist = PURE_GLOBALS,
+    denyList = DENY_GLOBALS,
+    extraPure = new Set(),
+    extraDeny = new Set(),
+    vmGlobals = getBareVmGlobals(),
+  } = {},
+) {
+  if (denyList.has(name) || extraDeny.has(name)) {
+    return { status: "deny", reason: "forbidden" };
+  }
+  if (pureAllowlist.has(name) || extraPure.has(name)) {
+    return { status: "allow" };
+  }
+  if (vmGlobals.has(name)) {
+    return { status: "vm-advisory", reason: "new bare node:vm ECMAScript intrinsic (read-only auto-allow)" };
+  }
+  return { status: "unknown", reason: "unknown global" };
+}
 
 const isPkg = (s) => !s.startsWith(".") && !s.startsWith("/") && !s.startsWith("node:");
 const pkgName = (s) => (s.startsWith("@") ? s.split("/").slice(0, 2).join("/") : s.split("/")[0]);
 
 export function runGate1(ctx) {
-  const { root, cellsDir, cells, allowlist, walkJs, strip, importsOf, trackLocal, rel, fail } = ctx;
+  const {
+    root, cellsDir, cells, charter = {}, allowlist, walkJs, trackLocal, rel, fail,
+    vmAdvisories = [], vmGlobals = getBareVmGlobals(),
+  } = ctx;
+
+  const extraPure = new Set(Array.isArray(charter.pureGlobals) ? charter.pureGlobals : []);
+  const extraDeny = new Set(Array.isArray(charter.forbiddenGlobals) ? charter.forbiddenGlobals : []);
 
   function checkPure(file, kind) {
     const src = fs.readFileSync(file, "utf8");
-    const clean = strip(src);
-    for (const [label, re] of FORBIDDEN) {
-      if (re.test(clean)) fail(1, `${rel(file)}: forbidden "${label}"`);
+    const tokens = tokenize(src);
+    const { imports, freeGlobals, memberAccesses } = analyzePureTokens(tokens);
+    const reported = new Set();
+    const failOnce = (msg) => {
+      if (reported.has(msg)) return;
+      reported.add(msg);
+      fail(1, msg);
+    };
+
+    // Flag computed dynamic import(expr)
+    for (const dyn of imports.dynamicComputed) {
+      failOnce(`${rel(file)}: forbidden "dynamic import" (line ${dyn.line})`);
     }
-    for (const spec of importsOf(src)) {
+
+    // Check static + literal dynamic imports
+    const allSpecs = [...imports.staticSpecs, ...imports.dynamicSpecs];
+    for (const { spec } of allSpecs) {
       if (isPkg(spec)) {
-        fail(1, `${rel(file)}: package "${spec}" forbidden in pure code`);
+        failOnce(`${rel(file)}: package "${spec}" forbidden in pure code`);
       } else if (spec.startsWith("node:")) {
         if (!(kind === "kernel" && spec === "node:crypto")) {
-          fail(1, `${rel(file)}: built-in "${spec}" forbidden in ${kind}`);
+          failOnce(`${rel(file)}: built-in "${spec}" forbidden in ${kind}`);
         }
       } else {
         const target = rel(trackLocal(file, spec));
         const cellDir = rel(path.dirname(file));
         if (kind === "kernel" && !target.startsWith("kernel/")) {
-          fail(1, `${rel(file)}: kernel cannot import "${spec}"`);
+          failOnce(`${rel(file)}: kernel cannot import "${spec}"`);
         }
         if (
           kind === "cell" &&
-          (!target.startsWith(`${cellDir}/`) || !(target.endsWith("/contract.json")))
+          (!target.startsWith(`${cellDir}/`) || !target.endsWith("/contract.json"))
         ) {
-          fail(1, `${rel(file)}: cell core may import only local contract.json`);
+          failOnce(`${rel(file)}: cell core may import only local contract.json`);
         }
+      }
+    }
+
+    // Strict allowlist for node:crypto imports in kernel/ (createHash only; blocks namespace/default aliases).
+    const cryptoNamespaces = new Set();
+    for (const binding of imports.importBindings) {
+      if (binding.spec !== "node:crypto") continue;
+      if (kind !== "kernel") continue;
+      if (binding.kind !== "named" || !KERNEL_CRYPTO_ALLOWLIST.has(binding.imported)) {
+        failOnce(`${rel(file)}: forbidden "non-deterministic crypto" import "${binding.imported}" (kernel allows createHash only)`);
+      }
+      if (binding.kind === "namespace" || binding.kind === "default") {
+        cryptoNamespaces.add(binding.local);
+      }
+    }
+
+    // Block forbidden member/bracket accesses (Math.random, Math["random"], process["env"], crypto namespace alias, etc.)
+    for (const acc of memberAccesses) {
+      const hit = FORBIDDEN_MEMBER_ACCESS.find((rule) => rule.object === acc.object && rule.prop === acc.prop);
+      if (hit) {
+        failOnce(`${rel(file)}: forbidden "${hit.label}"`);
+      }
+      if (cryptoNamespaces.has(acc.object) && !KERNEL_CRYPTO_ALLOWLIST.has(acc.prop)) {
+        failOnce(`${rel(file)}: forbidden "non-deterministic crypto" (${acc.object}.${acc.prop})`);
+      }
+    }
+
+    // 3-tier global identifier check on free globals.
+    const DENY_LABELS = {
+      process: "process global",
+      setTimeout: "timer",
+      setInterval: "timer",
+      setImmediate: "timer",
+      queueMicrotask: "timer",
+    };
+    for (const { name } of freeGlobals) {
+      const verdict = classifyGlobal(name, { extraPure, extraDeny, vmGlobals });
+      if (verdict.status === "deny") {
+        failOnce(`${rel(file)}: forbidden "${DENY_LABELS[name] ?? name}"`);
+      } else if (verdict.status === "vm-advisory") {
+        const msg = `Auto-allowed VM intrinsic (read-only): ${rel(file)} uses "${name}" (not yet in pre-seeded pureGlobals; package.json untouched)`;
+        if (!vmAdvisories.includes(msg)) vmAdvisories.push(msg);
+      } else if (verdict.status === "unknown") {
+        failOnce(`${rel(file)}: unknown global "${name}"`);
       }
     }
   }
@@ -67,9 +182,10 @@ export function runGate1(ctx) {
   }
   for (const f of walkJs(path.join(root, "shell", "adapters"))) {
     const pkgs = new Set();
-    for (const s of importsOf(fs.readFileSync(f, "utf8"))) {
-      trackLocal(f, s);
-      if (isPkg(s)) pkgs.add(pkgName(s));
+    const { imports } = analyzePureTokens(tokenize(fs.readFileSync(f, "utf8")));
+    for (const { spec } of [...imports.staticSpecs, ...imports.dynamicSpecs]) {
+      trackLocal(f, spec);
+      if (isPkg(spec)) pkgs.add(pkgName(spec));
     }
     if (pkgs.size > 1) fail(1, `${rel(f)}: max 1 third-party package per adapter`);
     for (const p of pkgs) {
@@ -78,9 +194,10 @@ export function runGate1(ctx) {
   }
   for (const f of walkJs(path.join(root, "shell"))) {
     if (rel(f).startsWith("shell/adapters/")) continue;
-    for (const s of importsOf(fs.readFileSync(f, "utf8"))) {
-      trackLocal(f, s);
-      if (isPkg(s)) fail(1, `${rel(f)}: import "${s}" via shell/adapters/`);
+    const { imports } = analyzePureTokens(tokenize(fs.readFileSync(f, "utf8")));
+    for (const { spec } of [...imports.staticSpecs, ...imports.dynamicSpecs]) {
+      trackLocal(f, spec);
+      if (isPkg(spec)) fail(1, `${rel(f)}: import "${spec}" via shell/adapters/`);
     }
   }
 }

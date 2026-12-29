@@ -1,12 +1,23 @@
-// Gate 2 (Contracts & Fixtures): Validates contract.json, core.js presence, immutability, upcast fixtures, and saved snapshots.
+// Gate 2 (Contracts & Fixtures): Validates contract.json, regex safety, core.js presence,
+// input immutability (state/event/context), PII keys + string values, upcast fixtures, and snapshots.
 
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
+import { checkSafePattern, deepFreeze } from "../../kernel/validate.js";
 import { validateContract, validateSchema } from "../contract.js";
 
 const SENSITIVE_KEY_RE = /^(?:email|e_mail|password|passwd|pwd|secret|token|access_token|refresh_token|id_token|api_key|apikey|authorization|cookie|set_cookie)$/i;
+
+const SENSITIVE_VALUE_PATTERNS = [
+  { label: "email", re: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/ },
+  { label: "jwt", re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
+  { label: "bearer_token", re: /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i },
+  { label: "api_key", re: /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/ },
+  { label: "private_key", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/ },
+  { label: "ssn", re: /\b\d{3}-\d{2}-\d{4}\b/ },
+];
 
 function normalizeKey(key) {
   return key
@@ -30,6 +41,53 @@ function findSensitiveKeys(value, prefix = "", hits = []) {
     }
   }
   return hits;
+}
+
+function findSensitiveValues(value, prefix = "", hits = []) {
+  if (typeof value === "string") {
+    for (const { label, re } of SENSITIVE_VALUE_PATTERNS) {
+      if (re.test(value)) {
+        hits.push(`${prefix || "value"} (${label})`);
+        break;
+      }
+    }
+    return hits;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, i) => findSensitiveValues(item, `${prefix}[${i}]`, hits));
+    return hits;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const [key, nested] of Object.entries(value)) {
+      const nextPath = prefix ? `${prefix}.${key}` : key;
+      findSensitiveValues(nested, nextPath, hits);
+    }
+  }
+  return hits;
+}
+
+function checkSchemaPatterns(schema, where, fail) {
+  if (!schema || typeof schema !== "object") return;
+  if (typeof schema.pattern === "string") {
+    const res = checkSafePattern(schema.pattern);
+    if (!res.ok) fail(2, `${where}: ${res.error}`);
+  }
+  if (schema.items && typeof schema.items === "object") {
+    checkSchemaPatterns(schema.items, `${where}.items`, fail);
+  }
+  if (schema.properties && typeof schema.properties === "object") {
+    for (const [k, sub] of Object.entries(schema.properties)) {
+      checkSchemaPatterns(sub, `${where}.properties.${k}`, fail);
+    }
+  }
+  if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
+    checkSchemaPatterns(schema.additionalProperties, `${where}.additionalProperties`, fail);
+  }
+  for (const key of ["oneOf", "anyOf"]) {
+    if (Array.isArray(schema[key])) {
+      schema[key].forEach((branch, i) => checkSchemaPatterns(branch, `${where}.${key}[${i}]`, fail));
+    }
+  }
 }
 
 function findDuplicates(list) {
@@ -85,6 +143,9 @@ export async function runGate2(ctx) {
     }
     if (!validateContract(doc, rel(cp), id, fail)) continue;
 
+    checkSchemaPatterns(doc.in, `${rel(cp)}.in`, fail);
+    checkSchemaPatterns(doc.out, `${rel(cp)}.out`, fail);
+
     const dupEffects = findDuplicates(doc.effects);
     if (dupEffects.length > 0) {
       fail(2, `${rel(cp)}: duplicate effects (${dupEffects.join(", ")})`);
@@ -130,9 +191,13 @@ export async function runGate2(ctx) {
         continue;
       }
 
-      const hits = findSensitiveKeys(fx);
-      if (hits.length > 0) {
-        fail(2, `${rel(fp)}: sensitive key(s) in fixture (${hits.join(", ")}) — scrub before committing`);
+      const keyHits = findSensitiveKeys(fx);
+      if (keyHits.length > 0) {
+        fail(2, `${rel(fp)}: sensitive key(s) in fixture (${keyHits.join(", ")}) — scrub before committing`);
+      }
+      const valHits = findSensitiveValues(fx);
+      if (valHits.length > 0) {
+        fail(2, `${rel(fp)}: sensitive value(s) in fixture (${valHits.join(", ")}) — scrub before committing`);
       }
 
       if (fx.context !== undefined && (!fx.context || typeof fx.context !== "object" || Array.isArray(fx.context))) {
@@ -167,9 +232,30 @@ export async function runGate2(ctx) {
       if (step && event !== undefined) {
         const beforeState = structuredClone(fx.state ?? {});
         const stateArg = structuredClone(beforeState);
-        const res = step(stateArg, event, fx.context ?? {});
+        const beforeEvent = structuredClone(event);
+        const eventArg = deepFreeze(structuredClone(beforeEvent));
+        const beforeContext = structuredClone(fx.context ?? {});
+        const contextArg = deepFreeze(structuredClone(beforeContext));
+
+        let res;
+        try {
+          res = step(stateArg, eventArg, contextArg);
+        } catch (err) {
+          if (err instanceof TypeError && /read only|not extensible|cannot assign/i.test(err.message)) {
+            fail(2, `${rel(fp)}: core.js mutated event or context in place — return new objects without mutating inputs`);
+            continue;
+          }
+          fail(2, `${rel(fp)}: core.js threw (${err.message})`);
+          continue;
+        }
         if (!isDeepStrictEqual(stateArg, beforeState)) {
           fail(2, `${rel(fp)}: core.js mutated input state in place — return a new state object`);
+        }
+        if (!isDeepStrictEqual(eventArg, beforeEvent)) {
+          fail(2, `${rel(fp)}: core.js mutated event in place — treat event as read-only`);
+        }
+        if (!isDeepStrictEqual(contextArg, beforeContext)) {
+          fail(2, `${rel(fp)}: core.js mutated context in place — treat context as read-only`);
         }
         if (!res || typeof res !== "object") {
           fail(2, `${rel(fp)}: core.js must return { state, effects }`);

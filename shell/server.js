@@ -1,58 +1,29 @@
-import fs from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { createServer } from "node:http";
-import { assertSchema } from "../kernel/validate.js";
-import { createEventStore } from "./event-store.js";
-import { UNITS, ALL_EFFECTS } from "./wiring.gen.js";
-import * as effects from "./effects.js";
+import { createStorage } from "./storage.js";
+import { createShutdownHandler, isMainModule, runDispatch, runRecoverOutbox } from "./runtime.js";
+import { UNITS } from "./wiring.gen.js";
 import { env } from "./env.js";
 
-const ALLOWED_EFFECTS = new Set(ALL_EFFECTS);
-const defaultStore = env.eventLogEnabled ? createEventStore(env.dataDir) : null;
+const defaultStore = env.eventLogEnabled
+  ? createStorage({ backend: env.storageBackend, dataDir: env.dataDir })
+  : null;
 
-export function dispatch(
-  unitId,
-  event,
-  { prevState = {}, available = {}, store = defaultStore, timestamp = new Date().toISOString() } = {},
-) {
-  const unit = UNITS[unitId];
-  if (!Object.hasOwn(UNITS, unitId)) throw new Error(`Unknown unit: ${unitId}`);
+export function dispatch(unitId, event, opts = {}) {
+  return runDispatch(unitId, event, { store: defaultStore, ...opts });
+}
 
-  const context = { available };
-  assertSchema(unit.in, event, `${unitId}.in`);
-  const res = unit.step(structuredClone(prevState), event, context);
-  assertSchema(unit.out, res.state, `${unitId}.out`);
-  maybeCapture(path.resolve("cells", unitId), prevState, event, context, res);
-
-  const unitEffects = new Set(unit.effects);
-  const emitted = res.effects ?? [];
-  for (const ef of emitted) {
-    const name = typeof ef === "string" ? ef : ef.type;
-    if (!unitEffects.has(name)) throw new Error(`Cell "${unitId}" emitted undeclared effect: ${name}`);
-    if (!ALLOWED_EFFECTS.has(name) || !Object.hasOwn(effects, name)) {
-      throw new Error(`Missing or undeclared effect handler: ${name}`);
-    }
-    effects[name](ef);
-  }
-
-  if (store) {
-    store.append({
-      unitId,
-      schemaVersion: unit.version,
-      schemaHash: unit.schemaHash,
-      timestamp,
-      event,
-      effects: emitted,
-      state: res.state,
-    });
-  }
-  return res.state;
+export function recoverOutbox(store = defaultStore, opts = {}) {
+  return runRecoverOutbox(store, opts);
 }
 
 function sendJson(res, statusCode, body) {
   res.writeHead(statusCode, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
+}
+
+function parseIntParam(url, name, fallback) {
+  const n = Number.parseInt(url.searchParams.get(name) ?? "", 10);
+  return Number.isNaN(n) ? fallback : n;
 }
 
 const GET_ROUTES = {
@@ -62,18 +33,22 @@ const GET_ROUTES = {
     const result = defaultStore.verify(UNITS);
     return [result.ok ? 200 : 500, result];
   },
-  "/events": () => {
-    if (!defaultStore) return [200, { count: 0, events: [] }];
-    const envelopes = defaultStore.readAll();
-    return [200, { count: envelopes.length, events: envelopes }];
+  "/events": (url) => {
+    if (!defaultStore) return [200, { count: 0, total: 0, nextCursor: null, events: [] }];
+    const page = defaultStore.readPage({
+      afterSeq: parseIntParam(url, "after", 0),
+      limit: parseIntParam(url, "limit", 100),
+    });
+    return [200, { count: page.items.length, total: page.total, nextCursor: page.nextCursor, events: page.items }];
   },
 };
 
 function handleRequest(req, res) {
-  const handler = req.method === "GET" ? GET_ROUTES[req.url] : undefined;
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const handler = req.method === "GET" ? GET_ROUTES[url.pathname] : undefined;
   if (!handler) return sendJson(res, 404, { status: "not_found" });
   try {
-    const [status, body] = handler();
+    const [status, body] = handler(url);
     return sendJson(res, status, body);
   } catch (err) {
     return sendJson(res, 500, { ok: false, error: err.message });
@@ -81,39 +56,14 @@ function handleRequest(req, res) {
 }
 
 const server = createServer(handleRequest);
-const { host, port } = env;
-
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  server.listen(port, host, () => console.log(`Listening on http://${host}:${port}`));
-}
-
-function maybeCapture(unitDir, state, event, context, expect) {
-  if (!env.captureFixtures) return;
-  const dir = path.join(unitDir, "fixtures");
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${event.type}-${Date.now()}.json`);
-  fs.writeFileSync(file, `${JSON.stringify({ state, event, context, expect }, null, 2)}\n`);
-}
-
-let shuttingDown = false;
-function shutdown(signal) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  console.log(`${signal} received; draining HTTP server...`);
-  const forceTimer = setTimeout(() => {
-    console.error("Shutdown timed out; forcing exit.");
-    process.exit(1);
-  }, 10_000);
-  forceTimer.unref();
-  server.close((err) => {
-    if (err) {
-      console.error("HTTP server close error:", err);
-      process.exitCode = 1;
-    }
-    clearTimeout(forceTimer);
+if (isMainModule(import.meta.url, process.argv[1])) {
+  server.listen(env.port, env.host, () => {
+    const addr = server.address();
+    const actualPort = typeof addr === "object" && addr ? addr.port : env.port;
+    console.log(`Listening on http://${env.host}:${actualPort}`);
   });
-  server.closeIdleConnections?.();
 }
 
+const shutdown = createShutdownHandler(server, defaultStore);
 process.once("SIGTERM", () => shutdown("SIGTERM"));
 process.once("SIGINT", () => shutdown("SIGINT"));

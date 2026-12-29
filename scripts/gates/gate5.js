@@ -3,40 +3,83 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isValidIsoDate } from "../contract.js";
 import { listUnitDirs, readBaselineUnits, schemaHashOf } from "../gen.js";
+import { countCodeBranches, countCodeLines, tokenize } from "../tokenize.js";
 
 const MAX_DEPS = 4;
 const MAX_EFFECTS = 6;
 const MAX_SHELL_LINES = 200;
 const MAX_SHELL_BRANCHES = 20;
+const MAX_ENV_VARS = 7;
 const SHELL_WATCH_FILES = ["shell/server.js", "shell/effects.js"];
+const VALID_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-function countBranches(code) {
-  const withoutStrings = code.replace(/(["'`])(?:\\.|(?!\1)[\s\S])*\1/g, '""');
-  const matches = withoutStrings.match(/\b(?:if|else\s+if|for|while|case|catch)\b|\?\?|\?(?![.:])|&&|\|\|/g);
-  return matches ? matches.length : 0;
+function countRegisteredEnvVars(envPath) {
+  const tokens = tokenize(fs.readFileSync(envPath, "utf8"));
+  // Prefer explicit ENV_KEYS = Object.freeze([...]) array if present.
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].kind === "ident" && tokens[i].value === "ENV_KEYS") {
+      let j = i + 1;
+      while (j < tokens.length && tokens[j].value !== "[" && tokens[j].value !== ";") j++;
+      if (tokens[j]?.value === "[") {
+        const names = new Set();
+        for (let k = j + 1; k < tokens.length && tokens[k].value !== "]"; k++) {
+          if (tokens[k].kind === "string") names.add(tokens[k].value);
+        }
+        return names.size;
+      }
+    }
+  }
+  // Fallback: count distinct rawEnv.<KEY> / process.env.<KEY> property reads.
+  const reads = new Set();
+  for (let i = 0; i < tokens.length - 2; i++) {
+    const isEnvObj =
+      (tokens[i].kind === "ident" && tokens[i].value === "rawEnv") ||
+      (tokens[i].kind === "ident" && tokens[i].value === "process" && tokens[i + 1]?.value === "." && tokens[i + 2]?.value === "env");
+    if (isEnvObj && tokens[i].value === "rawEnv" && tokens[i + 1]?.value === "." && tokens[i + 2]?.kind === "ident") {
+      reads.add(tokens[i + 2].value);
+    } else if (isEnvObj && tokens[i].value === "process" && tokens[i + 3]?.value === "." && tokens[i + 4]?.kind === "ident") {
+      reads.add(tokens[i + 4].value);
+    }
+  }
+  return reads.size;
 }
 
 function formatDeprecationSuffix(dep) {
   return dep.replacement ? ` (replace with ${dep.replacement})` : "";
 }
 
-function hasHistoricalFixture(unitDir, currentVersion) {
+function getHistoricalFixtures(unitDir, currentVersion) {
   const fxDir = path.join(unitDir, "fixtures");
-  if (!fs.existsSync(fxDir)) return false;
-  for (const name of fs.readdirSync(fxDir)) {
+  if (!fs.existsSync(fxDir)) return [];
+  const matches = [];
+  for (const name of fs.readdirSync(fxDir).sort()) {
     if (!name.endsWith(".json")) continue;
     try {
       const fx = JSON.parse(fs.readFileSync(path.join(fxDir, name), "utf8"));
-      if (Number.isInteger(fx.schemaVersion) && fx.schemaVersion < currentVersion) return true;
+      if (Number.isInteger(fx.schemaVersion) && fx.schemaVersion < currentVersion && fx.event !== undefined) {
+        matches.push({ name, fx });
+      }
     } catch {
       // Invalid fixture JSON is reported by Gate 2.
     }
   }
-  return false;
+  return matches;
+}
+
+function validateGlobalLists(charter, fail) {
+  for (const key of ["pureGlobals", "forbiddenGlobals"]) {
+    const val = charter?.[key];
+    if (val === undefined) continue;
+    if (!Array.isArray(val) || !val.every((item) => typeof item === "string" && VALID_IDENT_RE.test(item))) {
+      fail(2, `package.json charter.${key} must be an array of valid JS identifier strings`);
+    }
+  }
 }
 
 export async function runGate5Evolution(ctx, today = new Date().toISOString().slice(0, 10)) {
-  const { root, fail } = ctx;
+  const { root, charter = {}, fail } = ctx;
+  validateGlobalLists(charter, fail);
+
   const prevUnits = readBaselineUnits(root);
   const upcastPath = path.join(root, "kernel", "upcast.js");
   let upcastMod = null;
@@ -73,7 +116,8 @@ export async function runGate5Evolution(ctx, today = new Date().toISOString().sl
       if (!upcastLoaded) {
         upcastLoaded = true;
         if (fs.existsSync(upcastPath)) {
-          const mod = await import(pathToFileURL(upcastPath).href);
+          const stat = fs.statSync(upcastPath);
+          const mod = await import(`${pathToFileURL(upcastPath).href}?m=${stat.mtimeMs}-${stat.size}`);
           if (typeof mod.upcast === "function") upcastMod = mod;
         }
       }
@@ -81,19 +125,39 @@ export async function runGate5Evolution(ctx, today = new Date().toISOString().sl
         fail(2, `${doc.id}: version ${doc.version} requires kernel/upcast.js exporting upcast(unitId, fromVersion, event)`);
         continue;
       }
-      for (let v = 1; v < doc.version; v++) {
-        let out;
-        try {
-          out =
-            typeof upcastMod.upcastTo === "function"
-              ? upcastMod.upcastTo(doc.id, v, doc.version, { type: "ping" })
-              : upcastMod.upcast(doc.id, v, { type: "ping" });
-        } catch (e) {
-          fail(2, `${doc.id}: upcast from v${v} threw -> ${e.message}`);
-          continue;
+
+      const historical = getHistoricalFixtures(unitDir, doc.version);
+      if (historical.length > 0) {
+        for (const { name, fx } of historical) {
+          let out;
+          try {
+            out =
+              typeof upcastMod.upcastTo === "function"
+                ? upcastMod.upcastTo(doc.id, fx.schemaVersion, doc.version, fx.event)
+                : upcastMod.upcast(doc.id, fx.schemaVersion, fx.event);
+          } catch (e) {
+            fail(2, `${doc.id}: upcast from v${fx.schemaVersion} (${name}) threw -> ${e.message}`);
+            continue;
+          }
+          if (!out || typeof out !== "object" || Array.isArray(out)) {
+            fail(2, `${doc.id}: upcast from v${fx.schemaVersion} (${name}) must return a plain event object`);
+          }
         }
-        if (!out || typeof out !== "object" || Array.isArray(out)) {
-          fail(2, `${doc.id}: upcast from v${v} must return a plain event object`);
+      } else {
+        for (let v = 1; v < doc.version; v++) {
+          let out;
+          try {
+            out =
+              typeof upcastMod.upcastTo === "function"
+                ? upcastMod.upcastTo(doc.id, v, doc.version, { type: "ping" })
+                : upcastMod.upcast(doc.id, v, { type: "ping" });
+          } catch (e) {
+            fail(2, `${doc.id}: upcast from v${v} threw -> ${e.message}`);
+            continue;
+          }
+          if (!out || typeof out !== "object" || Array.isArray(out)) {
+            fail(2, `${doc.id}: upcast from v${v} must return a plain event object`);
+          }
         }
       }
     }
@@ -129,20 +193,35 @@ export function resolveWaivers(rawWaivers, today, fail) {
 }
 
 export function collectAdvisories(ctx, { activeWaivers, splitCandidates, today = new Date().toISOString().slice(0, 10) }) {
-  const { root, cellsDir, cells, imported, emptyFixtures, unusedFiles, todoFiles, strip, rel, readJson } = ctx;
+  const {
+    root, cellsDir, cells, imported, emptyFixtures, unusedFiles, todoFiles,
+    vmAdvisories = [], exploreAdvisories = [], rel, readJson,
+  } = ctx;
   const advisories = [];
 
   for (const w of activeWaivers) {
     const tag = w.used ? "Active waiver" : "Unused waiver (remove)";
     advisories.push(`${tag} (expires ${w.expires}): gate ${w.gate} "${w.match}" — ${w.reason}`);
   }
+  for (const msg of vmAdvisories) advisories.push(msg);
+  for (const msg of exploreAdvisories) advisories.push(msg);
+
+  const envPath = path.join(root, "shell", "env.js");
+  if (fs.existsSync(envPath)) {
+    const envCount = countRegisteredEnvVars(envPath);
+    if (envCount > MAX_ENV_VARS) {
+      advisories.push(
+        `Too many env vars: shell/env.js registers ${envCount} entries (recommended <= ${MAX_ENV_VARS}; keep only secrets or per-host/deployment settings)`,
+      );
+    }
+  }
 
   for (const relFile of SHELL_WATCH_FILES) {
     const full = path.join(root, relFile);
     if (!fs.existsSync(full)) continue;
-    const cleaned = strip(fs.readFileSync(full, "utf8"));
-    const lineCount = cleaned.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
-    const branchCount = countBranches(cleaned);
+    const raw = fs.readFileSync(full, "utf8");
+    const lineCount = countCodeLines(raw);
+    const branchCount = countCodeBranches(raw);
     if (lineCount > MAX_SHELL_LINES) {
       advisories.push(
         `Large shell file: ${relFile} has ${lineCount} code lines (recommended <= ${MAX_SHELL_LINES}; move pure logic into cells/)`,
@@ -168,7 +247,7 @@ export function collectAdvisories(ctx, { activeWaivers, splitCandidates, today =
     if (effectsCount > MAX_EFFECTS) {
       advisories.push(`High effects count: ${label} declares ${effectsCount} effects (recommended <= ${MAX_EFFECTS})`);
     }
-    if (Number.isInteger(doc.version) && doc.version > 1 && !hasHistoricalFixture(unitDir, doc.version)) {
+    if (Number.isInteger(doc.version) && doc.version > 1 && getHistoricalFixtures(unitDir, doc.version).length === 0) {
       advisories.push(
         `Missing historical fixture: ${label} is at v${doc.version} without any fixture carrying schemaVersion < ${doc.version}`,
       );

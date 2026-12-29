@@ -19,6 +19,8 @@
   },
   "charter": {
     "shellAllowlist": [],
+    "pureGlobals": [],
+    "forbiddenGlobals": [],
     "waivers": []
   },
   "dependencies": {}

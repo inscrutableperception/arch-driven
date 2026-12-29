@@ -13,8 +13,9 @@ ExecStart=/usr/bin/node shell/server.js
 Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
 Environment=PORT=3000
-Environment=DB_PATH=/var/lib/arch-driven/events.sqlite
-Environment=NODE_OPTIONS=--experimental-sqlite
+Environment=EVENT_LOG_ENABLED=1
+Environment=STORAGE_BACKEND=ndjson
+Environment=DATA_DIR=/var/lib/arch-driven
 EnvironmentFile=-/etc/arch-driven/env
 
 Restart=on-failure

@@ -168,7 +168,16 @@ export function generateAll(targetRoot = process.cwd(), { dryRun = false } = {})
   return { ...plan, dryRun };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+function isMainModule(metaUrl, argv1) {
+  if (!argv1) return false;
+  try {
+    return metaUrl === pathToFileURL(fs.realpathSync(argv1)).href;
+  } catch {
+    return metaUrl === pathToFileURL(path.resolve(argv1)).href;
+  }
+}
+
+if (isMainModule(import.meta.url, process.argv[1])) {
   const dryRun = process.argv.includes("--dry-run") || process.argv.includes("-n");
   const res = generateAll(process.cwd(), { dryRun });
   const rel = (p) => path.relative(process.cwd(), p).replaceAll("\\", "/");
