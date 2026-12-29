@@ -69,6 +69,7 @@ export async function runDispatch(
       unitId,
       schemaVersion: unit.version,
       schemaHash: unit.schemaHash,
+      ...(unit.schemaDigest ? { schemaDigest: unit.schemaDigest } : {}),
       timestamp,
       event,
       effects: emitted,

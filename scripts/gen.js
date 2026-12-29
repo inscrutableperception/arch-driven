@@ -3,15 +3,9 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { canonicalJson, schemaDigestOf } from "../kernel/replay.js";
 
-function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    const keys = Object.keys(value).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
+export { schemaDigestOf };
 
 export function schemaHashOf(doc) {
   return createHash("sha256")
@@ -100,6 +94,7 @@ export function planWiring(targetRoot = process.cwd()) {
     const meta = {
       version: resolvedVersion,
       schemaHash: nextHash,
+      schemaDigest: schemaDigestOf({ ...doc, version: resolvedVersion }),
       ...(doc.nav ? { nav: doc.nav } : {}),
       ...(doc.deprecated ? { deprecated: doc.deprecated } : {}),
       in: doc.in,

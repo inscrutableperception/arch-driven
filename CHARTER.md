@@ -13,7 +13,8 @@ Outside `cells/`: `kernel/` (`validate.js`, `upcast.js`, `replay.js`), `shell/` 
 ## Contracts, Evolution & Durable History
 - Breaking `in` or `out` changes auto-bump integer `version` on `npm run gen` (preview: `npm run gen:dry`); `version > 1` requires `upcast(unitId, fromVersion, event)` in `kernel/upcast.js`.
 - Optional `deprecated: { date, disableDate?, reason, replacement? }` warns after `date` and fails Gate 2 on/after `disableDate`.
-- Optional durable event log (`EVENT_LOG_ENABLED=1`, `STORAGE_BACKEND=ndjson`, `DATA_DIR`) sits behind `shell/storage.js` with persist-before-effects outbox (single attempt by default: `pending -> completed | failed`, explicit manual replay) and SHA-256 chain replay verified by `kernel/replay.js`.
+- Optional durable event log (`EVENT_LOG_ENABLED=1`, `STORAGE_BACKEND=ndjson|sqlite`, `DATA_DIR`) sits behind `shell/storage.js` with crash-atomic persist-before-effects outbox (single attempt by default: `pending -> completed | failed`, explicit manual replay) and SHA-256 chain replay verified by `kernel/replay.js` (supports `verify-only` retired-cell mode and anchored segments).
+- Preservation specs live in `FORMAT.md` (CC0-1.0 exported schemas & OAIS metadata), `PRESERVATION.md`, and `LICENSE` (MIT code, copyright `inscrutableperception`).
 - Bounded exceptions live in `package.json` under `charter.waivers` (`{ gate, match, reason, expires }`); approved/blocked custom globals live in `charter.pureGlobals` and `charter.forbiddenGlobals`.
 
 ## Dependency Rule (One-Way)

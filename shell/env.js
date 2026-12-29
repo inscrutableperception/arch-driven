@@ -17,7 +17,7 @@ const DEPRECATED_ENV = {
   // OLD_VAR: { replacement: "NEW_VAR", reason: "Renamed" },
 };
 
-const SUPPORTED_BACKENDS = new Set(["ndjson"]);
+const SUPPORTED_BACKENDS = new Set(["ndjson", "sqlite"]);
 
 function warnDeprecatedEnv(rawEnv = process.env) {
   for (const [name, meta] of Object.entries(DEPRECATED_ENV)) {

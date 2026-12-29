@@ -73,9 +73,41 @@ export function createEventStore(dataDir) {
     return envelopes;
   }
 
+  function reconcileOutbox() {
+    if (!fs.existsSync(outboxPath)) return [];
+    const all = readOutboxAll();
+    const staged = all.filter((item) => item.status === "staged");
+    if (staged.length === 0) return all;
+
+    let bySeq = new Map();
+    if (fs.existsSync(logPath)) {
+      const envelopes = readAll();
+      bySeq = new Map(envelopes.map((e) => [e.seq, e]));
+    }
+
+    const next = [];
+    let changed = false;
+    for (const item of all) {
+      if (item.status !== "staged") {
+        next.push(item);
+        continue;
+      }
+      changed = true;
+      const env = bySeq.get(item.seq);
+      if (env && env.entryHash === item.expectedEntryHash) {
+        const { expectedEntryHash: _drop, ...committed } = item;
+        next.push({ ...committed, status: "pending" });
+      }
+      // If event was never fsynced to events.ndjson, drop orphan staged entry cleanly.
+    }
+    if (changed) writeOutboxAll(next);
+    return next;
+  }
+
   function ensureTip() {
     if (!fs.existsSync(logPath)) {
       cachedTip = { seq: 0, headHash: null, size: 0, mtimeMs: 0 };
+      reconcileOutbox();
       return cachedTip;
     }
     const stat = fs.statSync(logPath);
@@ -88,6 +120,7 @@ export function createEventStore(dataDir) {
       throw new Error(`Refusing to append to corrupt event log: ${integrity.error}`);
     }
     cachedTip = { seq: integrity.count, headHash: integrity.headHash, size: stat.size, mtimeMs: stat.mtimeMs };
+    reconcileOutbox();
     return cachedTip;
   }
 
@@ -101,13 +134,14 @@ export function createEventStore(dataDir) {
     writeFileAtomic(outboxPath, `${JSON.stringify(items, null, 2)}\n`);
   }
 
-  function append({ unitId, schemaVersion, schemaHash, timestamp, event, effects, state }) {
+  function append({ unitId, schemaVersion, schemaHash, schemaDigest, timestamp, event, effects, state }) {
     const tip = ensureTip();
     const envelope = createEnvelope({
       seq: tip.seq + 1,
       unitId,
       schemaVersion,
       schemaHash,
+      schemaDigest,
       timestamp,
       event,
       effects,
@@ -120,13 +154,33 @@ export function createEventStore(dataDir) {
     return envelope;
   }
 
-  function appendWithOutbox({ unitId, schemaVersion, schemaHash, timestamp, event, effects = [], state, outboxItems }) {
-    const envelope = append({ unitId, schemaVersion, schemaHash, timestamp, event, effects, state });
+  function appendWithOutbox({ unitId, schemaVersion, schemaHash, schemaDigest, timestamp, event, effects = [], state, outboxItems }) {
+    const tip = ensureTip();
     const rawItems = Array.isArray(outboxItems) ? outboxItems : effects;
-    if (rawItems.length === 0) return { envelope, outbox: [] };
+    const envelope = createEnvelope({
+      seq: tip.seq + 1,
+      unitId,
+      schemaVersion,
+      schemaHash,
+      schemaDigest,
+      timestamp,
+      event,
+      effects,
+      prevHash: tip.headHash,
+      state,
+    });
 
+    if (rawItems.length === 0) {
+      appendLineDurable(logPath, `${canonicalJson(envelope)}\n`);
+      const stat = fs.statSync(logPath);
+      cachedTip = { seq: envelope.seq, headHash: envelope.entryHash, size: stat.size, mtimeMs: stat.mtimeMs };
+      return { envelope, outbox: [] };
+    }
+
+    // Two-phase crash-atomic commit: stage outbox items BEFORE fsyncing the event log,
+    // then promote staged -> pending. reconcileOutbox() recovers cleanly from any crash point.
     const existing = readOutboxAll();
-    const created = rawItems.map((ef, index) => {
+    const staged = rawItems.map((ef, index) => {
       const effectType = typeof ef === "string" ? ef : ef.type;
       return {
         id: `${envelope.seq}-${index}-${effectType}`,
@@ -135,13 +189,24 @@ export function createEventStore(dataDir) {
         unitId,
         effectType,
         payload: ef,
-        status: "pending",
+        status: "staged",
+        expectedEntryHash: envelope.entryHash,
         attempts: 0,
         lastError: null,
         result: null,
         updatedAt: timestamp,
       };
     });
+    writeOutboxAll([...existing, ...staged]);
+
+    appendLineDurable(logPath, `${canonicalJson(envelope)}\n`);
+    const stat = fs.statSync(logPath);
+    cachedTip = { seq: envelope.seq, headHash: envelope.entryHash, size: stat.size, mtimeMs: stat.mtimeMs };
+
+    const created = staged.map(({ expectedEntryHash: _drop, ...item }) => ({
+      ...item,
+      status: "pending",
+    }));
     writeOutboxAll([...existing, ...created]);
     return { envelope, outbox: created };
   }
@@ -158,8 +223,10 @@ export function createEventStore(dataDir) {
 
   function listOutbox({ status, limit = 100 } = {}) {
     const safeLimit = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 500) : 100;
-    const all = readOutboxAll();
-    const filtered = status ? all.filter((item) => item.status === status) : all;
+    const all = reconcileOutbox();
+    const filtered = status
+      ? all.filter((item) => item.status === status)
+      : all.filter((item) => item.status !== "staged");
     return filtered.slice(0, safeLimit);
   }
 
@@ -200,6 +267,18 @@ export function createEventStore(dataDir) {
     }
   }
 
+  function appendEnvelope(envelope) {
+    const tip = ensureTip();
+    const check = verifyLogIntegrity([envelope], { startSeq: tip.seq + 1, anchorPrevHash: tip.headHash });
+    if (!check.ok) {
+      throw new Error(`Refusing to import invalid envelope: ${check.error}`);
+    }
+    appendLineDurable(logPath, `${canonicalJson(envelope)}\n`);
+    const stat = fs.statSync(logPath);
+    cachedTip = { seq: envelope.seq, headHash: envelope.entryHash, size: stat.size, mtimeMs: stat.mtimeMs };
+    return envelope;
+  }
+
   function close() {
     cachedTip = null;
   }
@@ -210,6 +289,7 @@ export function createEventStore(dataDir) {
     snapshotPath,
     outboxPath,
     append,
+    appendEnvelope,
     appendWithOutbox,
     readAll,
     readPage,

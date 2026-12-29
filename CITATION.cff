@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you archive, study, or build upon arch-driven, please cite it using this metadata."
+title: "arch-driven"
+type: software
+license: MIT
+authors:
+  - name: inscrutableperception
+abstract: >-
+  A zero-dependency, modular-monolith application kernel and self-describing
+  OAIS-aligned archival event format designed for predictable 10-20 year
+  maintenance and century-scale data preservation.
+keywords:
+  - digital-preservation
+  - oais
+  - event-sourcing
+  - modular-monolith
+  - zero-dependency

@@ -2,6 +2,7 @@
 // Swapping NDJSON for stable built-in node:sqlite later only requires adding one adapter here.
 
 import { createEventStore } from "./event-store.js";
+import { createSqliteStore } from "./sqlite-store.js";
 
 export const STORAGE_METHODS = Object.freeze([
   "append",
@@ -18,6 +19,7 @@ export const STORAGE_METHODS = Object.freeze([
 
 const BACKENDS = {
   ndjson: (dataDir) => createEventStore(dataDir),
+  sqlite: (dataDir) => createSqliteStore(dataDir),
 };
 
 export function assertStorageAdapter(adapter) {

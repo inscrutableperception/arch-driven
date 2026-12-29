@@ -1,6 +1,7 @@
 {
   "name": "century-poc",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
@@ -15,6 +16,9 @@
     "gen": "node scripts/gen.js",
     "gen:dry": "node scripts/gen.js --dry-run",
     "new-cell": "node scripts/new-cell.js",
+    "archive:export": "node scripts/archive.js export",
+    "archive:verify": "node scripts/archive.js verify",
+    "archive:prune": "node scripts/archive.js prune",
     "test": "node --test"
   },
   "charter": {

@@ -7,6 +7,7 @@ export const UNITS = Object.freeze({
   "catalog": Object.freeze({
   "version": 1,
   "schemaHash": "6c2bfb87f9c3ade4",
+  "schemaDigest": "81c1ec0122b67fd1c917d97b2d935c923b76796e625f23dc7f2ad070dbcc2f7e",
   "in": {
     "type": "object",
     "additionalProperties": false,
@@ -40,6 +41,7 @@ export const UNITS = Object.freeze({
   "comments": Object.freeze({
   "version": 1,
   "schemaHash": "6c2bfb87f9c3ade4",
+  "schemaDigest": "9c8d48506fa19b5a1d6c4f16f2188d23046847d39adb9947eaf6b5a226725218",
   "in": {
     "type": "object",
     "additionalProperties": false,
@@ -73,6 +75,7 @@ export const UNITS = Object.freeze({
   "transcript": Object.freeze({
   "version": 1,
   "schemaHash": "6c2bfb87f9c3ade4",
+  "schemaDigest": "ee5759bf0e8887ec1bc14fe767ef8a4797f1c4dac7c9d69f60d6255f0158a6d0",
   "in": {
     "type": "object",
     "additionalProperties": false,
