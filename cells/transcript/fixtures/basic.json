@@ -1,0 +1,9 @@
+{
+  "state": {},
+  "event": { "type": "transcript_ping" },
+  "context": { "available": {} },
+  "expect": {
+    "state": { "status": "ok" },
+    "effects": ["sign_transcript"]
+  }
+}

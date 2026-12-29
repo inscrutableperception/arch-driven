@@ -155,7 +155,7 @@ test("check and gen --dry-run are read-only and never mutate contract.json", asy
   assert.equal(JSON.parse(fs.readFileSync(contractPath, "utf8")).version, 1);
 });
 
-test("reports advisory when shell/ reads process.env outside shell/env.js", async (t) => {
+test("blocks Gate 4 when shell/ reads process.env outside shell/env.js", async (t) => {
   const dir = makeRepo(t, {
     "shell/server.js": [
       `import { assertSchema } from "../kernel/validate.js";`,
@@ -169,11 +169,8 @@ test("reports advisory when shell/ reads process.env outside shell/env.js", asyn
   });
 
   const res = await runCheck(dir);
-  assert.equal(res.ok, true, res.errors.join("\n"));
-  assert.ok(
-    res.advisories.some((a) => a.startsWith("Unregistered process.env read: shell/server.js")),
-    `missing env registry advisory in: ${JSON.stringify(res.advisories)}`,
-  );
+  assert.equal(res.ok, false);
+  assert.match(res.errors.join("\n"), /Unregistered process\.env read: shell\/server\.js/);
 });
 
 test("contract validation enforces pattern, minimum, minLength, and number", async (t) => {

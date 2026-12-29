@@ -12,7 +12,15 @@ const FORBIDDEN = [
   ["node:fs", /["'](?:node:)?fs(?:\/promises)?["']/],
   ["node:http", /["'](?:node:)?http2?["']/],
   ["process.env", /\bprocess\.env\b/],
-  ["non-deterministic crypto", /\b(?:generateKeyPair|randomBytes|randomInt|randomFill)\b/],
+  ["process global", /\bprocess\.(?:hrtime|pid|ppid|cwd|chdir|exit|kill|uptime|memoryUsage|nextTick|stdout|stderr|stdin|argv|version|versions)\b/],
+  ["globalThis", /\bglobalThis\b/],
+  ["timer", /\b(?:setTimeout|setInterval|setImmediate|queueMicrotask)\b/],
+  ["eval", /\beval\s*\(/],
+  ["Function constructor", /\bnew\s+Function\b/],
+  ["require", /\brequire\s*\(/],
+  ["createRequire", /\bcreateRequire\b/],
+  ["dynamic import", /\bimport\s*\(\s*(?!["'])/],
+  ["non-deterministic crypto", /\b(?:generateKeyPair|generateKeyPairSync|generatePrime|generatePrimeSync|randomBytes|randomInt|randomFill|randomFillSync|diffieHellman|webcrypto|subtle)\b/],
 ];
 
 const isPkg = (s) => !s.startsWith(".") && !s.startsWith("/") && !s.startsWith("node:");

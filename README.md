@@ -11,14 +11,15 @@ A self-policing application architecture built around isolated vertical feature 
 │   ├── contract.json     #   Boundary schema (in, out, effects, deps, optional nav)
 │   ├── core.js           #   Deterministic step(prevState, event, context) transition
 │   └── fixtures/         #   Saved { state, event, context, expect } traffic captures
-├── kernel/               # Pure helpers on in-memory data, reusable by shell/ and scripts/ (upcast.js handles v1..v(N-1) events; cells/*/core.js imports only local contract.json)
+├── kernel/               # Pure helpers on in-memory data: validate.js (incl. oneOf/anyOf), upcast.js (v1..vN-1), replay.js (SHA-256 hash-chain replay)
 ├── shell/                # Only layer touching host I/O (HTTP, disk, DB, OS) or nondeterministic inputs (env, clock, RNG)
-│   ├── env.js            #   Single registry for all process.env reads and env deprecations
-│   ├── server.js         #   HTTP request/response, SIGTERM/SIGINT, dispatches cells via wiring.gen.js
+│   ├── env.js            #   Single registry for all process.env reads (DATA_DIR, EVENT_LOG_ENABLED, etc.)
+│   ├── event-store.js    #   Zero-dep append-only NDJSON event log with atomic snapshots and corrupt-line checks
+│   ├── server.js         #   HTTP routes (/health, /events, /events/verify), SIGTERM/SIGINT, dispatches cells via wiring.gen.js
 │   ├── effects.js        #   Runs declared effects (DB, disk, HTTP requests, OS calls, env, clock, RNG)
 │   └── wiring.gen.js     #   Generated UNITS (contracts, schemaHash + step), ALL_EFFECTS, and NAV (do not hand-edit)
 ├── deploy/               # Linux host setup: systemd unit, env.example (no secrets), setup-host.sh
-└── scripts/              # Standalone CLI check (with interactive mode), codegen, scaffolding, and tests
+└── scripts/              # Standalone CLI check (with interactive mode), codegen, scaffolding, syntax check, and tests
 ```
 
 ## Cell Archetypes

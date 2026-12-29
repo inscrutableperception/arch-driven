@@ -20,11 +20,26 @@ function formatDeprecationSuffix(dep) {
   return dep.replacement ? ` (replace with ${dep.replacement})` : "";
 }
 
+function hasHistoricalFixture(unitDir, currentVersion) {
+  const fxDir = path.join(unitDir, "fixtures");
+  if (!fs.existsSync(fxDir)) return false;
+  for (const name of fs.readdirSync(fxDir)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const fx = JSON.parse(fs.readFileSync(path.join(fxDir, name), "utf8"));
+      if (Number.isInteger(fx.schemaVersion) && fx.schemaVersion < currentVersion) return true;
+    } catch {
+      // Invalid fixture JSON is reported by Gate 2.
+    }
+  }
+  return false;
+}
+
 export async function runGate5Evolution(ctx, today = new Date().toISOString().slice(0, 10)) {
   const { root, fail } = ctx;
   const prevUnits = readBaselineUnits(root);
   const upcastPath = path.join(root, "kernel", "upcast.js");
-  let upcastFn = null;
+  let upcastMod = null;
   let upcastLoaded = false;
 
   for (const unitDir of listUnitDirs(root)) {
@@ -59,17 +74,20 @@ export async function runGate5Evolution(ctx, today = new Date().toISOString().sl
         upcastLoaded = true;
         if (fs.existsSync(upcastPath)) {
           const mod = await import(pathToFileURL(upcastPath).href);
-          if (typeof mod.upcast === "function") upcastFn = mod.upcast;
+          if (typeof mod.upcast === "function") upcastMod = mod;
         }
       }
-      if (!upcastFn) {
+      if (!upcastMod) {
         fail(2, `${doc.id}: version ${doc.version} requires kernel/upcast.js exporting upcast(unitId, fromVersion, event)`);
         continue;
       }
       for (let v = 1; v < doc.version; v++) {
         let out;
         try {
-          out = upcastFn(doc.id, v, { type: "ping" });
+          out =
+            typeof upcastMod.upcastTo === "function"
+              ? upcastMod.upcastTo(doc.id, v, doc.version, { type: "ping" })
+              : upcastMod.upcast(doc.id, v, { type: "ping" });
         } catch (e) {
           fail(2, `${doc.id}: upcast from v${v} threw -> ${e.message}`);
           continue;
@@ -111,7 +129,7 @@ export function resolveWaivers(rawWaivers, today, fail) {
 }
 
 export function collectAdvisories(ctx, { activeWaivers, splitCandidates, today = new Date().toISOString().slice(0, 10) }) {
-  const { root, cellsDir, cells, imported, emptyFixtures, unusedFiles, todoFiles, walkJs, strip, rel, readJson } = ctx;
+  const { root, cellsDir, cells, imported, emptyFixtures, unusedFiles, todoFiles, strip, rel, readJson } = ctx;
   const advisories = [];
 
   for (const w of activeWaivers) {
@@ -137,14 +155,6 @@ export function collectAdvisories(ctx, { activeWaivers, splitCandidates, today =
     }
   }
 
-  for (const f of walkJs(path.join(root, "shell"))) {
-    const r = rel(f);
-    if (r === "shell/env.js" || r === "shell/wiring.gen.js") continue;
-    if (/\bprocess\.env\b/.test(strip(fs.readFileSync(f, "utf8")))) {
-      advisories.push(`Unregistered process.env read: ${r} (read via shell/env.js)`);
-    }
-  }
-
   for (const unitDir of listUnitDirs(root)) {
     const contractPath = path.join(unitDir, "contract.json");
     if (!fs.existsSync(contractPath)) continue;
@@ -157,6 +167,11 @@ export function collectAdvisories(ctx, { activeWaivers, splitCandidates, today =
     }
     if (effectsCount > MAX_EFFECTS) {
       advisories.push(`High effects count: ${label} declares ${effectsCount} effects (recommended <= ${MAX_EFFECTS})`);
+    }
+    if (Number.isInteger(doc.version) && doc.version > 1 && !hasHistoricalFixture(unitDir, doc.version)) {
+      advisories.push(
+        `Missing historical fixture: ${label} is at v${doc.version} without any fixture carrying schemaVersion < ${doc.version}`,
+      );
     }
     const dep = doc.deprecated;
     if (

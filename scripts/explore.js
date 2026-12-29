@@ -78,8 +78,19 @@ function domainOf(schema) {
   }
 
   if (schema.type === "boolean") return [true, false];
-  if (schema.type === "integer") return [0, 1, -1];
-  if (schema.type === "string") return ["", "sample"];
+  if (schema.type === "integer") {
+    const min = typeof schema.minimum === "number" ? schema.minimum : -1;
+    const max = typeof schema.maximum === "number" ? schema.maximum : 1;
+    const mid = Math.trunc((min + max) / 2);
+    return [...new Set([min, mid, max].filter((n) => n >= min && n <= max))];
+  }
+  if (schema.type === "string") {
+    const minLen = typeof schema.minLength === "number" ? schema.minLength : 0;
+    const maxLen = typeof schema.maxLength === "number" ? schema.maxLength : Math.max(6, minLen);
+    const short = minLen > 0 ? "a".repeat(minLen) : "";
+    const sample = "sample".slice(0, maxLen).padEnd(minLen, "a");
+    return [...new Set([short, sample])];
+  }
   if (schema.type === "array") return [[], ["item"]];
   if (schema.type === "object") {
     const entries = Object.entries(schema.properties ?? {});
@@ -194,7 +205,8 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
     if (!fs.existsSync(cp) || !fs.existsSync(corePath)) continue;
 
     const doc = JSON.parse(fs.readFileSync(cp, "utf8"));
-    const { step } = await import(pathToFileURL(corePath).href);
+    const stat = fs.statSync(corePath);
+    const { step } = await import(`${pathToFileURL(corePath).href}?m=${stat.mtimeMs}-${stat.size}`);
     const unit = doc.id ?? path.relative(root, dir);
 
     const declaredDeps = new Set(doc.deps ?? []);

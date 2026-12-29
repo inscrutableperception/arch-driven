@@ -19,12 +19,17 @@ export function loadEnv(rawEnv = process.env) {
     throw new Error(`Invalid PORT: ${rawEnv.PORT} (expected 1..65535)`);
   }
   const nodeEnv = rawEnv.NODE_ENV ?? "development";
+  const dataDir = typeof rawEnv.DATA_DIR === "string" && rawEnv.DATA_DIR.trim()
+    ? rawEnv.DATA_DIR.trim()
+    : "data";
   return Object.freeze({
     host: rawEnv.HOST ?? "0.0.0.0",
     port,
     nodeEnv,
     isProduction: nodeEnv === "production",
     captureFixtures: nodeEnv !== "production" && rawEnv.CAPTURE_FIXTURES === "1",
+    eventLogEnabled: rawEnv.EVENT_LOG_ENABLED === "1",
+    dataDir,
   });
 }
 

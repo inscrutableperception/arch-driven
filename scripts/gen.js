@@ -50,13 +50,17 @@ export function readBaselineUnits(targetRoot = process.cwd()) {
   }
 
   const units = {};
-  const re =
-    /"([a-z][a-z0-9-]*)":\s*Object\.freeze\(\{\s*"version":\s*(\d+),\s*"schemaHash":\s*"([0-9a-f]+)"/g;
-  for (const match of source.matchAll(re)) {
-    units[match[1]] = {
-      version: Number(match[2]),
-      schemaHash: match[3],
-    };
+  const entryRe = /"([a-z][a-z0-9-]*)":\s*Object\.freeze\(\{([\s\S]*?)\n\s*\}\)/g;
+  for (const match of source.matchAll(entryRe)) {
+    const body = match[2];
+    const verMatch = body.match(/"version"\s*:\s*(\d+)/);
+    const hashMatch = body.match(/"schemaHash"\s*:\s*"([0-9a-f]+)"/);
+    if (verMatch && hashMatch) {
+      units[match[1]] = {
+        version: Number(verMatch[1]),
+        schemaHash: hashMatch[1],
+      };
+    }
   }
   return units;
 }

@@ -101,6 +101,21 @@ const EXPLANATION_RULES = [
     how: "Expose the setting through shell/env.js and import `env` instead.",
   },
   {
+    match: /mutated input state in place/,
+    why: "Pure cell transitions must return new state objects without mutating the caller's previous state snapshot.",
+    how: "Copy or construct a fresh state object inside step() instead of assigning onto the state argument.",
+  },
+  {
+    match: /self-dependency forbidden|duplicate (?:effects|deps)/,
+    why: "Self-dependencies and duplicate declarations obscure real coupling and break clean deletion guarantees.",
+    how: "Remove duplicate entries and any self-reference from contract.json.",
+  },
+  {
+    match: /^Missing historical fixture:/,
+    why: "Cells above v1 should keep at least one saved pre-upgrade event fixture so automated checks prove chained upcasts still validate.",
+    how: "Add a fixture JSON with `schemaVersion` less than the current contract version under cells/<name>/fixtures/.",
+  },
+  {
     match: /^Unused waiver \(remove\)/,
     why: "This waiver in package.json charter.waivers no longer matches any error.",
     how: "Delete the entry from package.json charter.waivers.",

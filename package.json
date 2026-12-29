@@ -2,11 +2,14 @@
   "name": "century-poc",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "node shell/server.js",
     "start": "node shell/server.js",
-    "build": "node --check shell/server.js",
-    "lint": "node --check shell/server.js",
+    "build": "node scripts/syntax.js",
+    "lint": "node scripts/syntax.js",
     "check": "node scripts/check.js",
     "check:ci": "node scripts/check.js --no-interactive",
     "gen": "node scripts/gen.js",
@@ -15,9 +18,7 @@
     "test": "node --test"
   },
   "charter": {
-    "shellAllowlist": [
-      "jose"
-    ],
+    "shellAllowlist": [],
     "waivers": []
   },
   "dependencies": {}

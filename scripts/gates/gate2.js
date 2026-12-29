@@ -1,4 +1,4 @@
-// Gate 2 (Contracts & Fixtures): Validates contract.json, core.js presence, and any saved fixture snapshots.
+// Gate 2 (Contracts & Fixtures): Validates contract.json, core.js presence, immutability, upcast fixtures, and saved snapshots.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -32,8 +32,43 @@ function findSensitiveKeys(value, prefix = "", hits = []) {
   return hits;
 }
 
+function findDuplicates(list) {
+  const seen = new Set();
+  const dups = [];
+  for (const item of list) {
+    if (seen.has(item)) dups.push(item);
+    else seen.add(item);
+  }
+  return [...new Set(dups)];
+}
+
+async function loadUpcaster(root) {
+  const upcastPath = path.join(root, "kernel", "upcast.js");
+  if (!fs.existsSync(upcastPath)) return null;
+  const stat = fs.statSync(upcastPath);
+  const mod = await import(`${pathToFileURL(upcastPath).href}?m=${stat.mtimeMs}-${stat.size}`);
+  return typeof mod.upcast === "function" ? mod : null;
+}
+
+function chainUpcast(upcastMod, unitId, fromVersion, targetVersion, event) {
+  if (typeof upcastMod.upcastTo === "function") {
+    return upcastMod.upcastTo(unitId, fromVersion, targetVersion, event);
+  }
+  let current = structuredClone(event);
+  for (let v = fromVersion; v < targetVersion; v++) {
+    const next = upcastMod.upcast(unitId, v, current);
+    if (!next || typeof next !== "object" || Array.isArray(next)) {
+      throw new Error(`${unitId}: upcast from v${v} must return a plain event object`);
+    }
+    current = next;
+  }
+  return current;
+}
+
 export async function runGate2(ctx) {
   const { root, units, emptyFixtures, readJson, rel, fail } = ctx;
+  let upcastLoaded = false;
+  let upcastMod = null;
 
   for (const [dir, id, cp] of units) {
     const label = rel(dir);
@@ -50,6 +85,18 @@ export async function runGate2(ctx) {
     }
     if (!validateContract(doc, rel(cp), id, fail)) continue;
 
+    const dupEffects = findDuplicates(doc.effects);
+    if (dupEffects.length > 0) {
+      fail(2, `${rel(cp)}: duplicate effects (${dupEffects.join(", ")})`);
+    }
+    const dupDeps = findDuplicates(doc.deps);
+    if (dupDeps.length > 0) {
+      fail(2, `${rel(cp)}: duplicate deps (${dupDeps.join(", ")})`);
+    }
+    if (doc.deps.includes(doc.id)) {
+      fail(2, `${rel(cp)}: self-dependency forbidden ("${doc.id}" cannot list itself in deps)`);
+    }
+
     const fxDir = path.join(dir, "fixtures");
     const core = path.join(dir, "core.js");
     if (!fs.existsSync(core)) fail(2, `${label}: missing core.js`);
@@ -65,7 +112,8 @@ export async function runGate2(ctx) {
     let mod = null;
     if (!ctx.hasGate1Error && fs.existsSync(core)) {
       try {
-        mod = await import(pathToFileURL(core).href);
+        const stat = fs.statSync(core);
+        mod = await import(`${pathToFileURL(core).href}?m=${stat.mtimeMs}-${stat.size}`);
       } catch (e) {
         fail(2, `${rel(core)}: failed to import (${e.message})`);
       }
@@ -87,9 +135,42 @@ export async function runGate2(ctx) {
         fail(2, `${rel(fp)}: sensitive key(s) in fixture (${hits.join(", ")}) — scrub before committing`);
       }
 
-      if (fx.event !== undefined) validateSchema(doc.in, fx.event, `${rel(fp)}.event`, fail);
-      if (step && fx.event !== undefined) {
-        const res = step(fx.state ?? {}, fx.event, fx.context ?? {});
+      if (fx.context !== undefined && (!fx.context || typeof fx.context !== "object" || Array.isArray(fx.context))) {
+        fail(2, `${rel(fp)}.context: expected plain object`);
+      }
+
+      let event = fx.event;
+      if (event !== undefined && fx.schemaVersion !== undefined) {
+        if (!Number.isInteger(fx.schemaVersion) || fx.schemaVersion < 1) {
+          fail(2, `${rel(fp)}.schemaVersion: expected integer >= 1`);
+        } else if (fx.schemaVersion > doc.version) {
+          fail(2, `${rel(fp)}.schemaVersion: v${fx.schemaVersion} exceeds contract version v${doc.version}`);
+        } else if (fx.schemaVersion < doc.version) {
+          if (!upcastLoaded) {
+            upcastLoaded = true;
+            upcastMod = await loadUpcaster(root);
+          }
+          if (!upcastMod) {
+            fail(2, `${rel(fp)}: schemaVersion v${fx.schemaVersion} requires kernel/upcast.js to migrate to v${doc.version}`);
+            continue;
+          }
+          try {
+            event = chainUpcast(upcastMod, doc.id, fx.schemaVersion, doc.version, event);
+          } catch (e) {
+            fail(2, `${rel(fp)}: upcast v${fx.schemaVersion} -> v${doc.version} failed (${e.message})`);
+            continue;
+          }
+        }
+      }
+
+      if (event !== undefined) validateSchema(doc.in, event, `${rel(fp)}.event`, fail);
+      if (step && event !== undefined) {
+        const beforeState = structuredClone(fx.state ?? {});
+        const stateArg = structuredClone(beforeState);
+        const res = step(stateArg, event, fx.context ?? {});
+        if (!isDeepStrictEqual(stateArg, beforeState)) {
+          fail(2, `${rel(fp)}: core.js mutated input state in place — return a new state object`);
+        }
         if (!res || typeof res !== "object") {
           fail(2, `${rel(fp)}: core.js must return { state, effects }`);
           continue;
