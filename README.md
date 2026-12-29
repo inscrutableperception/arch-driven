@@ -13,11 +13,12 @@ A self-policing application architecture built around isolated vertical feature 
 │   └── fixtures/         #   Saved { state, event, context, expect } traffic captures
 ├── kernel/               # Pure helpers on in-memory data, reusable by shell/ and scripts/ (upcast.js handles v1..v(N-1) events; cells/*/core.js imports only local contract.json)
 ├── shell/                # Only layer touching host I/O (HTTP, disk, DB, OS) or nondeterministic inputs (env, clock, RNG)
+│   ├── env.js            #   Single registry for all process.env reads and env deprecations
 │   ├── server.js         #   HTTP request/response, SIGTERM/SIGINT, dispatches cells via wiring.gen.js
 │   ├── effects.js        #   Runs declared effects (DB, disk, HTTP requests, OS calls, env, clock, RNG)
 │   └── wiring.gen.js     #   Generated UNITS (contracts, schemaHash + step), ALL_EFFECTS, and NAV (do not hand-edit)
 ├── deploy/               # Linux host setup: systemd unit, env.example (no secrets), setup-host.sh
-└── scripts/              # Standalone CLI checks, codegen, scaffolding, and tests
+└── scripts/              # Standalone CLI check (with interactive mode), codegen, scaffolding, and tests
 ```
 
 ## Cell Archetypes
@@ -35,40 +36,42 @@ A self-policing application architecture built around isolated vertical feature 
 ### 1. Scaffold a new cell
 
 ```bash
-node scripts/new-cell.js <name>
+npm run new-cell -- <name> [--dry-run]
 ```
 
-Creates `cells/<name>/` with `contract.json`, `core.js`, and an empty `fixtures/` folder, and updates `shell/wiring.gen.js`.
+Creates `cells/<name>/` with `contract.json`, `core.js`, and an empty `fixtures/` folder, and updates `shell/wiring.gen.js`. Pass `--dry-run` (or `-n`) to preview without writing.
 
 ### 2. Edit contracts and regenerate wiring
 
-Edit `contract.json` to define `in`, `out`, `effects`, `deps`, and optional `nav`, then regenerate the wiring manifest:
+Edit `contract.json` to define `in`, `out`, `effects`, `deps`, optional `nav`, and optional `deprecated: { date, disableDate?, reason, replacement? }`, then preview or regenerate:
 
 ```bash
-node scripts/gen.js
+npm run gen:dry   # preview version bumps and file writes without touching disk
+npm run gen       # apply bumps and regenerate shell/wiring.gen.js
 ```
 
-When `in` or `out` changes relative to `HEAD:shell/wiring.gen.js` (or the local copy outside Git), `node scripts/gen.js` auto-bumps integer `version` in `contract.json` and records the new `schemaHash`. `shell/server.js` imports `{ UNITS, ALL_EFFECTS }` from `./wiring.gen.js` (each unit bundles its contract schemas, `version`, `schemaHash`, `effects`, `deps`, and `step` function) and validates payloads with `kernel/validate.js`.
+When `in` or `out` changes relative to `HEAD:shell/wiring.gen.js` (or the local copy outside Git), `npm run gen` auto-bumps integer `version` in `contract.json` and records the new `schemaHash`. `shell/server.js` imports `{ UNITS, ALL_EFFECTS }` from `./wiring.gen.js` and validates payloads with `kernel/validate.js`.
 
 ### 3. Run the single architectural gate
 
 ```bash
-node scripts/check.js
+npm run check     # colored report + interactive drill-down when run in a TTY
+npm run check:ci  # identical colored report, exits immediately (--no-interactive)
 ```
 
-Runs four ordered stages plus two-pass state-space exploration (`scripts/explore.js`), grouping blocking errors into numbered steps and reporting non-blocking advisories at the end:
+Runs four ordered stages plus two-pass state-space exploration (`scripts/explore.js`) strictly read-only:
 
 1. **Pure-code boundaries & imports:** Blocks host I/O and nondeterministic globals (`Date`, `Math.random`, `fetch`, `node:fs`, `process.env`) and cross-cell imports in pure code.
-2. **Contracts, schema evolution, fixtures & exploration:** Validates schemas, flags unbumped `in`/`out` edits against the baseline `schemaHash` until `node scripts/gen.js` runs, checks `kernel/upcast.js` for `version > 1`, replays `fixtures/*.json`, runs two-pass exploration (including `oneOf`/`anyOf` branches and `deps` flags), and enforces `charter.waivers` expiration dates.
-3. **Codegen sync:** Ensures `shell/wiring.gen.js` matches all `contract.json` files.
+2. **Contracts, schema evolution, deprecation, fixtures & exploration:** Validates schemas (`pattern`, `minimum`, `minLength`, `number`), flags unbumped `in`/`out` edits against the baseline `schemaHash`, checks `kernel/upcast.js` for `version > 1`, fails disabled cells on/after `deprecated.disableDate`, replays `fixtures/*.json`, runs two-pass exploration, and enforces `charter.waivers` expiration dates.
+3. **Codegen sync:** Ensures `shell/wiring.gen.js` matches all `contract.json` files without mutating disk.
 4. **Shell wiring & hygiene:** Verifies `shell/server.js` exists, `shell/effects.js` exports handlers matching declared effects, and no dangling references remain.
 
-Non-blocking advisories highlight high `deps` (`> 4`) or `effects` (`> 6`) counts across all discovered units, `shell/server.js` or `shell/effects.js` files exceeding `200` code lines or `20` branches, active or unused `charter.waivers`, disconnected event clusters labeled `(cell candidate)` or `(ui candidate)`, empty `fixtures/`, and unused files.
+Non-blocking advisories highlight deprecated cells (between `date` and `disableDate`), direct `process.env` reads outside `shell/env.js`, high `deps` (`> 4`) or `effects` (`> 6`) counts, `shell/server.js` or `shell/effects.js` files exceeding `200` code lines or `20` branches, active or unused `charter.waivers`, disconnected event clusters labeled `(cell candidate)` or `(ui candidate)`, empty `fixtures/`, and unused files.
 
 ### 4. Run harness tests
 
 ```bash
-node --test
+npm test
 ```
 
 ### 5. Saving traffic captures (`fixtures/*.json`)

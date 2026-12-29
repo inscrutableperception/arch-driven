@@ -8,20 +8,17 @@
     "build": "node --check shell/server.js",
     "lint": "node --check shell/server.js",
     "check": "node scripts/check.js",
+    "check:ci": "node scripts/check.js --no-interactive",
+    "gen": "node scripts/gen.js",
+    "gen:dry": "node scripts/gen.js --dry-run",
+    "new-cell": "node scripts/new-cell.js",
     "test": "node --test"
   },
   "charter": {
     "shellAllowlist": [
       "jose"
     ],
-    "waivers": [
-      {
-        "gate": 2,
-        "match": "Unreachable out.status: comments \"unavailable\"",
-        "reason": "Temporary fallback during comments rollout",
-        "expires": "2027-01-15"
-      }
-    ]
+    "waivers": []
   },
   "dependencies": {}
 }

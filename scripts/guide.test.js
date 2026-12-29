@@ -6,8 +6,8 @@ import {
   buildMenuEntries,
   explainMessage,
   formatEntryDetail,
-  formatToc,
-} from "./guide-core.js";
+  formatReport,
+} from "./check.js";
 
 test("buildMenuEntries preserves real gate numbers and marks waiver eligibility", () => {
   const entries = buildMenuEntries({
@@ -54,11 +54,12 @@ test("explainMessage matches known prefixes and falls back cleanly", () => {
 
   const unknown = explainMessage("Some future custom rule");
   assert.match(unknown.why, /CHARTER\.md/);
-  assert.match(unknown.how, /node scripts\/check\.js/);
+  assert.match(unknown.how, /npm run check/);
 });
 
-test("formatToc and formatEntryDetail render numbered menu and explanation blocks", () => {
-  const entries = buildMenuEntries({
+test("formatReport and formatEntryDetail render numbered menu and explanation blocks", () => {
+  const checkResult = {
+    unitCount: 2,
     groupedErrors: [
       {
         gate: 3,
@@ -67,12 +68,13 @@ test("formatToc and formatEntryDetail render numbered menu and explanation block
       },
     ],
     advisories: ["Unused files: kernel/sha256.js (import or delete)"],
-  });
+  };
+  const entries = buildMenuEntries(checkResult);
 
-  const toc = formatToc(entries);
-  assert.match(toc, /CHARTER Guide — 1 error, 1 advisory/);
-  assert.match(toc, /\[1\] Gate 3: shell\/wiring\.gen\.js: out of sync/);
-  assert.match(toc, /\[2\] Unused files: kernel\/sha256\.js/);
+  const report = formatReport(checkResult, entries);
+  assert.match(report, /CHARTER check failed \(1 error, 1 advisory\):/);
+  assert.match(report, /\[1\] Gate 3: shell\/wiring\.gen\.js: out of sync/);
+  assert.match(report, /\[2\] Unused files: kernel\/sha256\.js/);
 
   const detail = formatEntryDetail(entries[0]);
   assert.match(detail, /^\[1\] Gate 3 — Regenerate derived files/m);

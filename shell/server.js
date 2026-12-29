@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createServer } from "node:http";
 import { assertSchema } from "../kernel/validate.js";
 import { UNITS, ALL_EFFECTS } from "./wiring.gen.js";
 import * as effects from "./effects.js";
+import { env } from "./env.js";
 
 const ALLOWED_EFFECTS = new Set(ALL_EFFECTS);
 
@@ -48,17 +50,16 @@ const server = createServer((req, res) => {
   res.end(JSON.stringify({ status: "not_found" }));
 });
 
-const host = process.env.HOST ?? "0.0.0.0";
-const port = Number(process.env.PORT ?? 3000);
+const { host, port } = env;
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   server.listen(port, host, () => {
     console.log(`Listening on http://${host}:${port}`);
   });
 }
 
 function maybeCapture(unitDir, state, event, context, expect) {
-  if (process.env.NODE_ENV === "production" || process.env.CAPTURE_FIXTURES !== "1") return;
+  if (!env.captureFixtures) return;
   const dir = path.join(unitDir, "fixtures");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${event.type}-${Date.now()}.json`);

@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { isValidIsoDate } from "../contract.js";
 import { listUnitDirs, readBaselineUnits, schemaHashOf } from "../gen.js";
 
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DEPS = 4;
 const MAX_EFFECTS = 6;
 const MAX_SHELL_LINES = 200;
@@ -16,13 +16,11 @@ function countBranches(code) {
   return matches ? matches.length : 0;
 }
 
-function isValidIsoDate(str) {
-  if (typeof str !== "string" || !ISO_DATE_RE.test(str)) return false;
-  const parsed = new Date(`${str}T00:00:00Z`);
-  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === str;
+function formatDeprecationSuffix(dep) {
+  return dep.replacement ? ` (replace with ${dep.replacement})` : "";
 }
 
-export async function runGate5Evolution(ctx) {
+export async function runGate5Evolution(ctx, today = new Date().toISOString().slice(0, 10)) {
   const { root, fail } = ctx;
   const prevUnits = readBaselineUnits(root);
   const upcastPath = path.join(root, "kernel", "upcast.js");
@@ -35,6 +33,19 @@ export async function runGate5Evolution(ctx) {
     const doc = JSON.parse(fs.readFileSync(cp, "utf8"));
     const prev = prevUnits[doc.id];
     const nextHash = schemaHashOf(doc);
+
+    if (doc.deprecated && typeof doc.deprecated === "object") {
+      const { date, disableDate, reason } = doc.deprecated;
+      if (!isValidIsoDate(date)) {
+        fail(2, `${doc.id}: deprecated.date must be a valid YYYY-MM-DD date (got "${date}")`);
+      } else if (disableDate !== undefined && !isValidIsoDate(disableDate)) {
+        fail(2, `${doc.id}: deprecated.disableDate must be a valid YYYY-MM-DD date (got "${disableDate}")`);
+      } else if (disableDate !== undefined && disableDate < date) {
+        fail(2, `${doc.id}: deprecated.disableDate (${disableDate}) cannot precede deprecated.date (${date})`);
+      } else if (disableDate !== undefined && today >= disableDate) {
+        fail(2, `Disabled cell: ${doc.id} (disabled ${disableDate}) — ${reason}${formatDeprecationSuffix(doc.deprecated)}`);
+      }
+    }
 
     if (prev?.schemaHash && prev.version === doc.version && prev.schemaHash !== nextHash) {
       fail(
@@ -99,8 +110,8 @@ export function resolveWaivers(rawWaivers, today, fail) {
   return active;
 }
 
-export function collectAdvisories(ctx, { activeWaivers, splitCandidates }) {
-  const { root, cellsDir, cells, imported, emptyFixtures, unusedFiles, todoFiles, strip, rel, readJson } = ctx;
+export function collectAdvisories(ctx, { activeWaivers, splitCandidates, today = new Date().toISOString().slice(0, 10) }) {
+  const { root, cellsDir, cells, imported, emptyFixtures, unusedFiles, todoFiles, walkJs, strip, rel, readJson } = ctx;
   const advisories = [];
 
   for (const w of activeWaivers) {
@@ -126,6 +137,14 @@ export function collectAdvisories(ctx, { activeWaivers, splitCandidates }) {
     }
   }
 
+  for (const f of walkJs(path.join(root, "shell"))) {
+    const r = rel(f);
+    if (r === "shell/env.js" || r === "shell/wiring.gen.js") continue;
+    if (/\bprocess\.env\b/.test(strip(fs.readFileSync(f, "utf8")))) {
+      advisories.push(`Unregistered process.env read: ${r} (read via shell/env.js)`);
+    }
+  }
+
   for (const unitDir of listUnitDirs(root)) {
     const contractPath = path.join(unitDir, "contract.json");
     if (!fs.existsSync(contractPath)) continue;
@@ -138,6 +157,19 @@ export function collectAdvisories(ctx, { activeWaivers, splitCandidates }) {
     }
     if (effectsCount > MAX_EFFECTS) {
       advisories.push(`High effects count: ${label} declares ${effectsCount} effects (recommended <= ${MAX_EFFECTS})`);
+    }
+    const dep = doc.deprecated;
+    if (
+      dep &&
+      typeof dep === "object" &&
+      isValidIsoDate(dep.date) &&
+      today >= dep.date &&
+      (dep.disableDate === undefined || (isValidIsoDate(dep.disableDate) && today < dep.disableDate))
+    ) {
+      const until = dep.disableDate ? `, disables ${dep.disableDate}` : "";
+      advisories.push(
+        `Deprecated cell: ${doc.id} (since ${dep.date}${until}) — ${dep.reason}${formatDeprecationSuffix(dep)}`,
+      );
     }
   }
 

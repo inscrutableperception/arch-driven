@@ -1,7 +1,15 @@
 import { validateSchema as checkSchema } from "../kernel/validate.js";
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATE_PATTERN = "^\\d{4}-\\d{2}-\\d{2}$";
 const ID_PATTERN = "^[a-z][a-z0-9-]*$";
 const EFFECT_PATTERN = "^[a-z][a-z0-9_]*$";
+
+export function isValidIsoDate(str) {
+  if (typeof str !== "string" || !ISO_DATE_RE.test(str)) return false;
+  const parsed = new Date(`${str}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === str;
+}
 
 function contractSchema(expectedId) {
   return {
@@ -23,6 +31,17 @@ function contractSchema(expectedId) {
           group: { type: "string", minLength: 1 },
           order: { type: "number" },
           label: { type: "string", minLength: 1 },
+        },
+      },
+      deprecated: {
+        type: "object",
+        additionalProperties: false,
+        required: ["date", "reason"],
+        properties: {
+          date: { type: "string", pattern: ISO_DATE_PATTERN },
+          disableDate: { type: "string", pattern: ISO_DATE_PATTERN },
+          reason: { type: "string", minLength: 1 },
+          replacement: { type: "string", pattern: ID_PATTERN },
         },
       },
     },

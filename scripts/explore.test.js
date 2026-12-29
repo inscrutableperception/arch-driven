@@ -71,13 +71,13 @@ test("reports a non-blocking split candidate advisory with cell and ui labels", 
       additionalProperties: false,
     },
     effects: ["ef_alpha"],
-    deps: ["dep_alpha"],
+    deps: ["dep-alpha"],
   };
 
   const coreSource = `
 export function step(_prev, event, context) {
   if (event.type === "alpha") {
-    void context.available.dep_alpha;
+    void context.available["dep-alpha"];
     return { state: { status: "alpha_done" }, effects: [{ type: "ef_alpha" }] };
   }
   return { state: { status: "beta_done" }, effects: [] };
@@ -90,7 +90,7 @@ export function step(_prev, event, context) {
   assert.equal(res.ok, true, `unexpected errors: ${res.errors.join("; ")}`);
   const split = res.advisories.find((a) => a.startsWith("Split candidate in mixed:"));
   assert.ok(split, `expected split advisory, got: ${JSON.stringify(res.advisories)}`);
-  assert.match(split, /cluster 1 \(cell candidate\) \[alpha -> ef_alpha, dep_alpha, alpha_done\]/);
+  assert.match(split, /cluster 1 \(cell candidate\) \[alpha -> ef_alpha, dep-alpha, alpha_done\]/);
   assert.match(split, /cluster 2 \(ui candidate\) \[beta -> beta_done\]/);
 });
 

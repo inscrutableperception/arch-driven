@@ -180,7 +180,6 @@ function findSplitClusters(eventTrace) {
 }
 
 export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
-  const cellsDir = path.join(root, "cells");
   const dirs = listUnitDirs(root);
 
   const crashes = [];
@@ -302,7 +301,7 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
   return { crashes, unreachableStatuses, unreachableEffects, undeclaredEffects, splitCandidates };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const { crashes, unreachableStatuses, unreachableEffects, undeclaredEffects, splitCandidates } = await exploreAll();
   const issues = [
     ...crashes,
