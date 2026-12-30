@@ -21,9 +21,34 @@ const MAX_HARNESS_FILE_LINES = 650;
 const SHELL_STRICT_FILES = new Set(["shell/server.js", "shell/effects.js"]);
 const VALID_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-function gitShowHead(root, relPath) {
+function resolveDiffBaseline(root, baseRef) {
+  if (!baseRef || baseRef === "HEAD") return "HEAD";
   try {
-    return execFileSync("git", ["show", `HEAD:${relPath}`], {
+    const out = execFileSync("git", ["merge-base", baseRef, "HEAD"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (out) return out;
+  } catch {
+    // Fallback for detached/single-parent refs (e.g. push before-SHA).
+  }
+  try {
+    const out = execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (out) return out;
+  } catch {
+    // Invalid explicit ref handled below.
+  }
+  throw new Error(`Cannot resolve --base ref "${baseRef}" against HEAD`);
+}
+
+function gitShowAtRef(root, ref, relPath) {
+  try {
+    return execFileSync("git", ["show", `${ref}:${relPath}`], {
       cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -224,7 +249,8 @@ function validateRetiredUnits(charter, unitDirs, fail) {
 }
 
 export async function runGate5Evolution(ctx, today = new Date().toISOString().slice(0, 10)) {
-  const { root, charter = {}, fail } = ctx;
+  const { root, charter = {}, fail, baseRef = "HEAD" } = ctx;
+  const diffBaseline = resolveDiffBaseline(root, baseRef);
   const unitDirs = listUnitDirs(root);
   validateGlobalLists(charter, fail);
   validateRetiredUnits(charter, unitDirs, fail);
@@ -262,8 +288,8 @@ export async function runGate5Evolution(ctx, today = new Date().toISOString().sl
       );
     }
 
-    // Human-approval gate: detect contract loosening against HEAD even after a version bump.
-    const headContractRaw = gitShowHead(root, `cells/${doc.id}/contract.json`);
+    // Human-approval gate: detect contract loosening against baseline ref (merge-base when --base is passed) even after a version bump.
+    const headContractRaw = gitShowAtRef(root, diffBaseline, `cells/${doc.id}/contract.json`);
     let headContract = null;
     if (headContractRaw) {
       try {
@@ -283,14 +309,14 @@ export async function runGate5Evolution(ctx, today = new Date().toISOString().sl
 
     // Fixture-shift check: flag existing fixture expect edits paired with core.js changes at same version.
     if (headContract && headContract.version === doc.version) {
-      const headCore = gitShowHead(root, `cells/${doc.id}/core.js`);
+      const headCore = gitShowAtRef(root, diffBaseline, `cells/${doc.id}/core.js`);
       const corePath = path.join(unitDir, "core.js");
       const currCore = fs.existsSync(corePath) ? fs.readFileSync(corePath, "utf8") : null;
       if (headCore !== null && currCore !== null && headCore !== currCore) {
         const fxDir = path.join(unitDir, "fixtures");
         if (fs.existsSync(fxDir)) {
           for (const fxName of fs.readdirSync(fxDir).filter((n) => n.endsWith(".json")).sort()) {
-            const headFxRaw = gitShowHead(root, `cells/${doc.id}/fixtures/${fxName}`);
+            const headFxRaw = gitShowAtRef(root, diffBaseline, `cells/${doc.id}/fixtures/${fxName}`);
             if (!headFxRaw) continue;
             try {
               const prevFx = JSON.parse(headFxRaw);

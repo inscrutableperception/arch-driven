@@ -484,3 +484,62 @@ test("sabotage 21: G4_UNWIRED_DEP catches declared dep when server.js never wire
   assert.match(res.errors.join("\n"), /Unwired deps: comments/);
 });
 
+test("sabotage 22: --base catches committed contract loosening and fixture shifts against merge-base", async (t) => {
+  const dir = makeRepo(t, {
+    ...baseCell("catalog", {
+      contract: {
+        out: {
+          type: "object",
+          additionalProperties: false,
+          required: ["status"],
+          properties: { status: { type: "string", enum: ["ok"] } },
+        },
+      },
+      core: `export function step() { return { state: { status: "ok" }, effects: [] }; }\n`,
+      fixture: {
+        state: {},
+        event: { type: "ping" },
+        context: { available: {} },
+        expect: { state: { status: "ok" }, effects: [] },
+      },
+    }),
+  });
+  initGitHead(dir);
+  execFileSync("git", ["branch", "-M", "main"], { cwd: dir, stdio: "ignore" });
+
+  // Branch 1: commit a loosened contract (auto-bumped to v2 by generateAll).
+  execFileSync("git", ["checkout", "-b", "feat/loosen"], { cwd: dir, stdio: "ignore" });
+  const cp = path.join(dir, "cells/catalog/contract.json");
+  const loosened = JSON.parse(fs.readFileSync(cp, "utf8"));
+  loosened.out.additionalProperties = true;
+  fs.writeFileSync(cp, `${JSON.stringify(loosened, null, 2)}\n`);
+  generateAll(dir);
+  execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "loosen contract"], { cwd: dir, stdio: "ignore" });
+
+  const loosenHead = await runCheck(dir);
+  assert.ok(loosenHead.diagnostics.every((d) => d.code !== "G5_CONTRACT_LOOSENING"));
+  const loosenMain = await runCheck(dir, { baseRef: "main" });
+  assert.equal(loosenMain.ok, false);
+  assert.ok(loosenMain.diagnostics.some((d) => d.code === "G5_CONTRACT_LOOSENING"));
+
+  // Branch 2: commit a fixture expect shift alongside core.js change at the same contract version.
+  execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["checkout", "-b", "feat/fixture-shift"], { cwd: dir, stdio: "ignore" });
+  fs.writeFileSync(
+    path.join(dir, "cells/catalog/core.js"),
+    `export function step() { return { state: { status: "ok" }, effects: [{ type: "append_event", payload: {} }] }; }\n`,
+  );
+  const fxPath = path.join(dir, "cells/catalog/fixtures/basic.json");
+  const fx = JSON.parse(fs.readFileSync(fxPath, "utf8"));
+  fx.expect.effects = [{ type: "append_event", payload: {} }];
+  fs.writeFileSync(fxPath, `${JSON.stringify(fx, null, 2)}\n`);
+  execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "shift fixture"], { cwd: dir, stdio: "ignore" });
+
+  const shiftHead = await runCheck(dir);
+  assert.ok(shiftHead.diagnostics.every((d) => d.code !== "G5_FIXTURE_SHIFT"));
+  const shiftMain = await runCheck(dir, { baseRef: "main" });
+  assert.equal(shiftMain.ok, false);
+  assert.ok(shiftMain.diagnostics.some((d) => d.code === "G5_FIXTURE_SHIFT"));
+});

@@ -134,7 +134,7 @@ export function applySafeFixes(root = process.cwd(), checkResult) {
 
 export async function runCheck(
   root = process.cwd(),
-  { today = new Date().toISOString().slice(0, 10), vmGlobals, advisoryDates = {} } = {},
+  { today = new Date().toISOString().slice(0, 10), vmGlobals, advisoryDates = {}, baseRef = "HEAD" } = {},
 ) {
   assertDiagnosticCompleteness();
 
@@ -197,6 +197,7 @@ export async function runCheck(
     rel,
     readJson,
     fail,
+    baseRef,
     ...(vmGlobals ? { vmGlobals } : {}),
     get hasGate1Error() {
       return hasGate1Error;
@@ -276,23 +277,50 @@ export async function runCheck(
   };
 }
 
+function parseBaseRefArg(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--base") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("Missing value for --base <ref>");
+      }
+      return next;
+    }
+    if (arg.startsWith("--base=")) {
+      const val = arg.slice("--base=".length).trim();
+      if (!val) throw new Error("Missing value for --base=<ref>");
+      return val;
+    }
+  }
+  return "HEAD";
+}
+
 if (isMainModule(import.meta.url, process.argv[1])) {
   const args = process.argv.slice(2);
   if (args.includes("--help") || args.includes("-h")) {
-    console.log("Usage: node scripts/check.js [--no-interactive] [--json] [--fix]");
+    console.log("Usage: node scripts/check.js [--no-interactive] [--json] [--fix] [--base <ref>]");
     process.exit(0);
+  }
+
+  let baseRef;
+  try {
+    baseRef = parseBaseRefArg(args);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
   }
 
   const today = new Date().toISOString().slice(0, 10);
   const wantJson = args.includes("--json");
   const wantFix = args.includes("--fix");
-  let res = await runCheck(process.cwd(), { today });
+  let res = await runCheck(process.cwd(), { today, baseRef });
   let appliedFixes = [];
 
   if (wantFix) {
     appliedFixes = applySafeFixes(process.cwd(), res);
     if (appliedFixes.length > 0) {
-      res = await runCheck(process.cwd(), { today });
+      res = await runCheck(process.cwd(), { today, baseRef });
     }
   }
 
@@ -320,7 +348,7 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   if (isInteractive && entries.length > 0) {
     const wroteConfig = await runInteractive(res, entries, process.cwd(), today);
     if (wroteConfig) {
-      finalRes = await runCheck(process.cwd(), { today });
+      finalRes = await runCheck(process.cwd(), { today, baseRef });
       console.log(`\n${formatReport(finalRes)}`);
     }
   }

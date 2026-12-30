@@ -10,9 +10,58 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Resolve baseline ref
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_REF="origin/${PR_BASE_REF}"
+          else
+            if [ -z "$EVENT_BEFORE" ] || [ "$EVENT_BEFORE" = "0000000000000000000000000000000000000000" ] || ! git rev-parse --verify --quiet "${EVENT_BEFORE}^{commit}" >/dev/null; then
+              if git rev-parse --verify --quiet HEAD~1 >/dev/null; then
+                BASE_REF="HEAD~1"
+              else
+                BASE_REF="HEAD"
+              fi
+            else
+              BASE_REF="$EVENT_BEFORE"
+            fi
+          fi
+          echo "BASE_REF=$BASE_REF" >> "$GITHUB_ENV"
       - run: npm run build
-      - run: npm run check:ci
+      - run: npm run check:ci -- --base "$BASE_REF"
       - run: npm test
+      - name: Warn on guardrail file changes
+        if: always() && env.BASE_REF != '' && env.BASE_REF != 'HEAD'
+        run: |
+          BASELINE=$(git merge-base "$BASE_REF" HEAD 2>/dev/null || git rev-parse --verify --quiet "${BASE_REF}^{commit}" || echo "")
+          if [ -z "$BASELINE" ]; then
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "$BASELINE"...HEAD -- \
+            .github/workflows \
+            .githooks \
+            scripts/gates \
+            scripts/check.js \
+            AGENTS.md \
+            package.json \
+            ':(glob)cells/*/contract.json' \
+            ':(glob)cells/*/fixtures/*')
+          if [ -n "$CHANGED" ]; then
+            LIST=$(echo "$CHANGED" | tr '\n' ' ')
+            echo "::warning title=Guardrail files modified::Review carefully: ${LIST}"
+            {
+              echo "### Guardrail Files Changed"
+              echo ""
+              echo "Baseline: \`$BASELINE\` (\`$BASE_REF\`)"
+              echo ""
+              echo "$CHANGED" | sed 's/^/- `/;s/$/`/'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
