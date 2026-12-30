@@ -28,6 +28,7 @@
     "shellAllowlist": [],
     "pureGlobals": [],
     "forbiddenGlobals": [],
+    "retiredUnits": [],
     "waivers": []
   },
   "dependencies": {}

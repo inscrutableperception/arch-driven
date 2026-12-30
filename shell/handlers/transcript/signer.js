@@ -3,7 +3,7 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { canonicalJson } from "../kernel/validate.js";
+import { canonicalJson } from "../../../kernel/validate.js";
 
 let ephemeralKeyPair = null;
 

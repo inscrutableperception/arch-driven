@@ -36,7 +36,7 @@ export const DIAGNOSTIC_RULES = Object.freeze({
   G1_TEST_MOCK: {
     gate: 1,
     severity: "error",
-    why: "CHARTER.md forbids mocks, stubs, and global monkeypatching in *.test.js so tests exercise real contracts and boundaries.",
+    why: "AGENTS.md forbids mocks, stubs, and global monkeypatching in *.test.js so tests exercise real contracts and boundaries.",
     how: "Replace mocks/stubs with captured, scrubbed fixtures/*.json, os.tmpdir(), or ephemeral 127.0.0.1:0 loopback servers.",
     fix: { kind: "manual", summary: "Remove mock/monkeypatch and use real fixtures, os.tmpdir(), or 127.0.0.1:0." },
   },

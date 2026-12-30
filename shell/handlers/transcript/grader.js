@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertSchema } from "../kernel/validate.js";
+import { assertSchema } from "../../../kernel/validate.js";
 
 const GRADER_INPUT_SCHEMA = {
   type: "object",

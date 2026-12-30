@@ -1,15 +1,24 @@
-// Pure event-schema upcaster. Add per-unit migrations here whenever a cell bumps past v1.
+// Pure event-schema upcaster. Register per-unit migrations in UPCASTERS[unitId][fromVersion]
+// whenever an existing cell breaks its schema past v1.
+const UPCASTERS = Object.freeze({
+  transcript: Object.freeze({
+    1: (event) => (
+      event.type === "transcript_ping" || event.type === "ping"
+        ? { type: "reset" }
+        : { ...event }
+    ),
+  }),
+});
+
 export function upcast(unitId, fromVersion, event) {
   if (!event || typeof event !== "object" || Array.isArray(event)) {
     throw new Error("upcast expects a plain event object");
   }
-  if (unitId === "transcript" && fromVersion === 1) {
-    if (event.type === "transcript_ping" || event.type === "ping") {
-      return { type: "reset" };
-    }
-    return { ...event };
-  }
-  return { ...event };
+  const unitMigrations = Object.hasOwn(UPCASTERS, unitId) ? UPCASTERS[unitId] : null;
+  const migrate = unitMigrations && Object.hasOwn(unitMigrations, fromVersion)
+    ? unitMigrations[fromVersion]
+    : null;
+  return migrate ? migrate(event) : { ...event };
 }
 
 export function upcastTo(unitId, fromVersion, targetVersion, event, upcastFn = upcast) {

@@ -196,6 +196,36 @@ export function planWiring(targetRoot = process.cwd()) {
     unitLines.push(`  ${JSON.stringify(doc.id)}: Object.freeze(${metaJson}${stepProp}\n  }),`);
   }
 
+  const handlersRoot = path.join(shellDir, "handlers");
+  const handlerSpreads = [];
+  if (fs.existsSync(handlersRoot)) {
+    const handlerDirs = fs
+      .readdirSync(handlersRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name)
+      .sort();
+    handlerDirs.forEach((handlerId, idx) => {
+      const indexFile = path.join(handlersRoot, handlerId, "index.js");
+      if (!fs.existsSync(indexFile)) return;
+      const alias = `handlers_${idx}`;
+      imports.push(`import * as ${alias} from "./handlers/${handlerId}/index.js";`);
+      handlerSpreads.push(`...${alias}`);
+    });
+  }
+
+  let retiredUnits = [];
+  const pkgPath = path.join(targetRoot, "package.json");
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      if (Array.isArray(pkg.charter?.retiredUnits)) {
+        retiredUnits = [...new Set(pkg.charter.retiredUnits.filter((id) => typeof id === "string" && id.trim().length > 0))].sort();
+      }
+    } catch {
+      // Invalid package.json is reported by gate checks.
+    }
+  }
+
   for (const list of Object.values(navGroups)) {
     list.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
   }
@@ -209,6 +239,8 @@ export function planWiring(targetRoot = process.cwd()) {
     ...unitLines,
     `});`,
     `export const ALL_EFFECTS = Object.freeze(${JSON.stringify([...effects])});`,
+    `export const HANDLERS = Object.freeze({ ${handlerSpreads.join(", ")} });`,
+    `export const RETIRED_UNITS = Object.freeze(${JSON.stringify(retiredUnits)});`,
     `export const NAV = Object.freeze(${JSON.stringify(navGroups, null, 2)});`,
     `export const ROUTES = Object.freeze(${JSON.stringify(routes, null, 2)});`,
     ``,

@@ -5,10 +5,10 @@ import os from "node:os";
 import path from "node:path";
 
 // Independent sentinel manifest: lives outside the gates it watches so accidental
-// deletion of a guardrail prints why it mattered according to CHARTER.md.
+// deletion of a guardrail prints why it mattered according to AGENTS.md.
 export const GUARDRAILS = Object.freeze([
   {
-    path: "CHARTER.md",
+    path: "AGENTS.md",
     rationale: "Single source of truth defining unit shape, purity, dependencies, and gates for humans and agents.",
   },
   {

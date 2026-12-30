@@ -295,31 +295,14 @@ test("sabotage 16: real-repo N-cell deletion ablation keeps check:ci green and /
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `arch-ablation-${dropCell}-`));
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-    for (const entry of ["AGENTS.md", "CHARTER.md", "README.md", "PRESERVATION.md", "FORMAT.md", "LICENSE", "CITATION.cff", "package.json", ".env.example", ".gitignore", "cells", "kernel", "shell", "scripts", "deploy", ".githooks", ".github", ".agents"]) {
+    for (const entry of ["AGENTS.md", "README.md", "PRESERVATION.md", "FORMAT.md", "LICENSE", "CITATION.cff", "package.json", ".env.example", ".gitignore", "cells", "kernel", "shell", "scripts", "deploy", ".githooks", ".github", ".agents"]) {
       fs.cpSync(path.resolve(entry), path.join(tmp, entry), { recursive: true });
     }
 
-    const contract = JSON.parse(fs.readFileSync(path.join(tmp, "cells", dropCell, "contract.json"), "utf8"));
     fs.rmSync(path.join(tmp, "cells", dropCell), { recursive: true, force: true });
-
-    // Remove effects (and transcript-only shell helpers) owned solely by the deleted cell.
-    if ((contract.effects ?? []).length > 0) {
-      const remainingEffects = new Set();
-      for (const c of realCells) {
-        if (c === dropCell) continue;
-        const doc = JSON.parse(fs.readFileSync(path.join(tmp, "cells", c, "contract.json"), "utf8"));
-        for (const ef of doc.effects ?? []) remainingEffects.add(ef);
-      }
-      if (dropCell === "transcript") {
-        for (const helper of ["shell/grader.js", "shell/signer.js"]) {
-          const full = path.join(tmp, helper);
-          if (fs.existsSync(full)) fs.rmSync(full);
-        }
-      }
-      const nextHandlers = [...remainingEffects]
-        .map((ef) => `export function ${ef}(payload, meta) { return { ok: true, payload, meta }; }`)
-        .join("\n");
-      fs.writeFileSync(path.join(tmp, "shell/effects.js"), `${nextHandlers}\n`);
+    const handlerDir = path.join(tmp, "shell", "handlers", dropCell);
+    if (fs.existsSync(handlerDir)) {
+      fs.rmSync(handlerDir, { recursive: true, force: true });
     }
 
     generateAll(tmp);

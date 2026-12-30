@@ -2,6 +2,7 @@
 import { step as step_0 } from "../cells/catalog/core.js";
 import { step as step_1 } from "../cells/comments/core.js";
 import { step as step_2 } from "../cells/transcript/core.js";
+import * as handlers_0 from "./handlers/transcript/index.js";
 
 export const UNITS = Object.freeze({
   "catalog": Object.freeze({
@@ -231,6 +232,8 @@ export const UNITS = Object.freeze({
   }),
 });
 export const ALL_EFFECTS = Object.freeze(["grade_submission","sign_transcript"]);
+export const HANDLERS = Object.freeze({ ...handlers_0 });
+export const RETIRED_UNITS = Object.freeze([]);
 export const NAV = Object.freeze({});
 export const ROUTES = Object.freeze([
   {

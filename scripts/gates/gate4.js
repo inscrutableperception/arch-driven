@@ -18,7 +18,6 @@ import {
 
 export const ROOT_ALLOWED_FILES = Object.freeze([
   "AGENTS.md",
-  "CHARTER.md",
   "README.md",
   "PRESERVATION.md",
   "FORMAT.md",
@@ -228,11 +227,12 @@ export function runGate4({ root, cellsDir, cells, units, imported, unusedFiles, 
   }
 
   // 6. Unused exported functions across kernel/ and shell/ (blocking G4_UNUSED_EXPORT).
+  const isHandlerEntry = (r) => r === "shell/effects.js" || /^shell\/handlers\/[^/]+\/index\.js$/.test(r);
   const usedExports = collectUsedExports(root, walkJs);
   for (const sub of ["kernel", "shell"]) {
     for (const f of walkJs(path.join(root, sub))) {
       const r = rel(f);
-      if (f.endsWith(".test.js") || r === "shell/server.js" || r === "shell/wiring.gen.js" || r === "shell/effects.js") {
+      if (f.endsWith(".test.js") || r === "shell/server.js" || r === "shell/wiring.gen.js" || isHandlerEntry(r)) {
         continue;
       }
       const exportsSet = extractExports(fs.readFileSync(f, "utf8"));
@@ -274,19 +274,44 @@ export function runGate4({ root, cellsDir, cells, units, imported, unusedFiles, 
     fail(4, `Unwired deps: ${list} (wire shell/wiring.gen.js or runtime.js in shell/server.js, remove from contract.json deps, or delete cells/<name>/)`, "G4_UNWIRED_DEP");
   }
 
+  const handlersRoot = path.join(root, "shell", "handlers");
+  const handlerEntryPaths = [];
+  if (fs.existsSync(handlersRoot)) {
+    for (const entry of fs.readdirSync(handlersRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (!live.has(entry.name)) {
+        fail(4, `shell/handlers/${entry.name}/: handler directory has no matching cells/${entry.name}/`, "G4_SHELL_ORPHAN");
+      }
+      const idxPath = path.join(handlersRoot, entry.name, "index.js");
+      if (fs.existsSync(idxPath)) handlerEntryPaths.push(idxPath);
+    }
+  }
+
   const effectsPath = path.join(root, "shell", "effects.js");
-  if (declaredEffects.size > 0 && !fs.existsSync(effectsPath)) {
-    fail(4, `Missing handlers: ${[...declaredEffects].join(", ")} (export a function for each in shell/effects.js)`, "G4_MISSING_HANDLER");
-  } else if (fs.existsSync(effectsPath)) {
-    const src = fs.readFileSync(effectsPath, "utf8");
-    const handled = extractExportedHandlers(src);
+  const allHandlerFiles = [
+    ...(fs.existsSync(effectsPath) ? [effectsPath] : []),
+    ...handlerEntryPaths,
+  ];
+  const handled = new Set();
+  for (const hf of allHandlerFiles) {
+    const src = fs.readFileSync(hf, "utf8");
+    for (const name of extractExportedHandlers(src)) {
+      if (handled.has(name)) {
+        fail(4, `Duplicate handler "${name}" exported across shell/effects.js and shell/handlers/`, "G4_DEAD_HANDLER");
+      }
+      handled.add(name);
+    }
+  }
+  if (declaredEffects.size > 0 && allHandlerFiles.length === 0) {
+    fail(4, `Missing handlers: ${[...declaredEffects].join(", ")} (export in shell/handlers/<cell>/index.js or shell/effects.js)`, "G4_MISSING_HANDLER");
+  } else {
     const missing = [...declaredEffects].filter((ef) => !handled.has(ef));
     if (missing.length > 0) {
-      fail(4, `Missing handlers: ${missing.join(", ")} (export a function for each in shell/effects.js)`, "G4_MISSING_HANDLER");
+      fail(4, `Missing handlers: ${missing.join(", ")} (export in shell/handlers/<cell>/index.js or shell/effects.js)`, "G4_MISSING_HANDLER");
     }
     const dead = [...handled].filter((h) => !declaredEffects.has(h));
     if (dead.length > 0) {
-      fail(4, `Dead handlers: ${dead.join(", ")} (remove from shell/effects.js or declare in contract.json)`, "G4_DEAD_HANDLER");
+      fail(4, `Dead handlers: ${dead.join(", ")} (remove from shell/handlers/ or shell/effects.js, or declare in contract.json)`, "G4_DEAD_HANDLER");
     }
   }
 }

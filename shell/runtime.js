@@ -6,10 +6,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertSchema, deepFreeze } from "../kernel/validate.js";
 import { DEFAULT_OUTBOX_MAX_ATTEMPTS, assertEffectMetaShape, drainOutbox } from "./storage.js";
-import { UNITS, ALL_EFFECTS } from "./wiring.gen.js";
-import * as effects from "./effects.js";
+import { UNITS, ALL_EFFECTS, HANDLERS, RETIRED_UNITS } from "./wiring.gen.js";
+import * as flatEffects from "./effects.js";
 import { env } from "./env.js";
 
+const EFFECT_HANDLERS = Object.freeze({ ...flatEffects, ...HANDLERS });
 const ALLOWED_EFFECTS = new Set(ALL_EFFECTS);
 const DISPATCH_OPTS_SCHEMA = {
   type: "object",
@@ -51,7 +52,7 @@ export function buildAvailableMap(unitId, overrides = {}, units = UNITS) {
 
 export function loadUnitState(store, unitId) {
   if (!store) return {};
-  const verified = store.verify(UNITS);
+  const verified = store.verify(UNITS, { retiredUnits: RETIRED_UNITS });
   return verified.ok && verified.states && Object.hasOwn(verified.states, unitId)
     ? verified.states[unitId]
     : {};
@@ -98,7 +99,7 @@ export async function runDispatch(unitId, event, opts = {}) {
     }
     const name = ef.type;
     if (!unitEffects.has(name)) throw new Error(`Cell "${unitId}" emitted undeclared effect: ${name}`);
-    if (!ALLOWED_EFFECTS.has(name) || !Object.hasOwn(effects, name)) {
+    if (!ALLOWED_EFFECTS.has(name) || !Object.hasOwn(EFFECT_HANDLERS, name)) {
       throw new Error(`Missing or undeclared effect handler: ${name}`);
     }
     const payloadSchema = unit.effectSchemas?.[name];
@@ -119,7 +120,7 @@ export async function runDispatch(unitId, event, opts = {}) {
       effects: emitted,
       state: res.state,
     });
-    const outboxResult = await drainOutbox(store, effects, {
+    const outboxResult = await drainOutbox(store, EFFECT_HANDLERS, {
       allowedEffects: ALLOWED_EFFECTS,
       maxAttempts,
       now: () => timestamp,
@@ -137,7 +138,7 @@ export async function runDispatch(unitId, event, opts = {}) {
       unitId,
       attempt: 1,
     });
-    await effects[ef.type](ef.payload, meta);
+    await EFFECT_HANDLERS[ef.type](ef.payload, meta);
   }
   return res.state;
 }
@@ -147,7 +148,7 @@ export function runRecoverOutbox(store, opts = {}) {
     throw new Error("runRecoverOutbox options must be a plain object");
   }
   const { maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS } = opts;
-  return drainOutbox(store, effects, {
+  return drainOutbox(store, EFFECT_HANDLERS, {
     allowedEffects: ALLOWED_EFFECTS,
     maxAttempts,
   });

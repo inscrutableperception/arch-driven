@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { assertSchema } from "../kernel/validate.js";
 import { assertStoragePageShape, createStorage } from "./storage.js";
 import { createShutdownHandler, isMainModule, loadUnitState, runDispatch, runRecoverOutbox } from "./runtime.js";
-import { UNITS, ROUTES } from "./wiring.gen.js";
+import { UNITS, ROUTES, RETIRED_UNITS } from "./wiring.gen.js";
 import { env } from "./env.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -60,7 +60,7 @@ const GET_ROUTES = {
   "/health": () => [200, { status: "ok" }],
   "/events/verify": () => {
     if (!defaultStore) return [200, { ok: true, count: 0, migrated: 0, headHash: null, states: {} }];
-    const result = defaultStore.verify(UNITS);
+    const result = defaultStore.verify(UNITS, { retiredUnits: RETIRED_UNITS });
     return [result.ok ? 200 : 500, result];
   },
   "/events": (url) => {

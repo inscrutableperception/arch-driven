@@ -206,9 +206,28 @@ function validateGlobalLists(charter, fail) {
   }
 }
 
+const VALID_UNIT_ID_RE = /^[a-z][a-z0-9-]*$/;
+
+function validateRetiredUnits(charter, unitDirs, fail) {
+  const retired = charter?.retiredUnits;
+  if (retired === undefined) return;
+  if (!Array.isArray(retired) || !retired.every((id) => typeof id === "string" && VALID_UNIT_ID_RE.test(id))) {
+    fail(2, "package.json charter.retiredUnits must be an array of valid cell ID strings", "G2_CONTRACT_SCHEMA");
+    return;
+  }
+  const liveIds = new Set(unitDirs.map((d) => path.basename(d)));
+  for (const id of retired) {
+    if (liveIds.has(id)) {
+      fail(2, `package.json charter.retiredUnits lists active cell "${id}" (delete cells/${id}/ before retiring it)`, "G2_CONTRACT_SCHEMA");
+    }
+  }
+}
+
 export async function runGate5Evolution(ctx, today = new Date().toISOString().slice(0, 10)) {
   const { root, charter = {}, fail } = ctx;
+  const unitDirs = listUnitDirs(root);
   validateGlobalLists(charter, fail);
+  validateRetiredUnits(charter, unitDirs, fail);
 
   const prevUnits = readBaselineUnits(root);
   const upcastPath = path.join(root, "kernel", "upcast.js");

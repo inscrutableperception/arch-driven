@@ -26,7 +26,7 @@ export function explainDiagnosticCode(code) {
   const rule = lookupDiagnosticRule(code);
   if (rule) return { why: rule.why, how: rule.how, waivable: rule.waivable !== false };
   return {
-    why: "This check enforces a rule defined in CHARTER.md.",
+    why: "This check enforces a rule defined in AGENTS.md.",
     how: "Inspect the referenced file and contract.json, then re-run `npm run check`.",
     waivable: false,
   };
@@ -38,7 +38,7 @@ export function explainMessage(codeOrMsg) {
     return { why, how };
   }
   return {
-    why: "This check enforces a rule defined in CHARTER.md.",
+    why: "This check enforces a rule defined in AGENTS.md.",
     how: "Inspect the referenced file and contract.json, then re-run `npm run check`.",
   };
 }

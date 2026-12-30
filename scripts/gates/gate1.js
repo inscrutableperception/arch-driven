@@ -197,7 +197,7 @@ export function runGate1(ctx) {
     }
   }
 
-  // Enforce CHARTER.md "no mocks, stubs, or monkeypatching" rule across all *.test.js files.
+  // Enforce AGENTS.md "no mocks, stubs, or monkeypatching" rule across all *.test.js files.
   for (const sub of ["scripts", "kernel", "shell", "cells"]) {
     for (const f of walkJs(path.join(root, sub))) {
       if (!f.endsWith(".test.js")) continue;

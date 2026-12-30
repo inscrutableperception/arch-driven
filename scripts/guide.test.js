@@ -65,7 +65,7 @@ test("explainDiagnosticCode reads directly from central DIAGNOSTIC_RULES and mar
   assert.equal(shift.waivable, false);
 
   const unknown = explainMessage("Some future custom rule");
-  assert.match(unknown.why, /CHARTER\.md/);
+  assert.match(unknown.why, /AGENTS\.md/);
   assert.match(unknown.how, /npm run check/);
 });
 

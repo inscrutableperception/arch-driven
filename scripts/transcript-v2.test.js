@@ -4,16 +4,16 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { grade_submission } from "../shell/effects.js";
-import { gradeSubmissionPure, runGraderProcess } from "../shell/grader.js";
-import { generateEd25519KeyPair, signTranscriptPayload, verifyTranscriptSignature } from "../shell/signer.js";
+import { grade_submission } from "../shell/handlers/transcript/index.js";
+import { gradeSubmissionPure, runGraderProcess } from "../shell/handlers/transcript/grader.js";
+import { generateEd25519KeyPair, signTranscriptPayload, verifyTranscriptSignature } from "../shell/handlers/transcript/signer.js";
 import { assertEffectMetaShape, assertStoragePageShape, createStorage, drainOutbox } from "../shell/storage.js";
 import { runDispatch } from "../shell/runtime.js";
 import { UNITS } from "../shell/wiring.gen.js";
 
 function invokeGraderCli(rawInput) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.resolve("shell/grader.js")], {
+    const child = spawn(process.execPath, [path.resolve("shell/handlers/transcript/grader.js")], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -61,7 +61,7 @@ test("grader.js preserves exact stdin/stdout JSON contract and exit codes", asyn
   assert.deepEqual(viaRunner, { passed: true, score: 1 });
 });
 
-test("shell/effects.js grade_submission translates richer v2 cell payload <-> grader.js contract", async () => {
+test("shell/handlers/transcript/index.js grade_submission translates richer v2 cell payload <-> grader.js contract", async () => {
   const meta = { idempotencyKey: "k1", seq: 1, unitId: "transcript", attempt: 1 };
   const passed = await grade_submission(
     { artifactId: "quiz-1", answer: "a", choice: "a", attempt: 1, maxAttempts: 3 },
@@ -83,7 +83,7 @@ test("shell/effects.js grade_submission translates richer v2 cell payload <-> gr
   assert.match(failed.feedback, /maximum attempts/i);
 });
 
-test("shell/signer.js signs and verifies transcripts with built-in node:crypto Ed25519", () => {
+test("shell/handlers/transcript/signer.js signs and verifies transcripts with built-in node:crypto Ed25519", () => {
   const pair = generateEd25519KeyPair();
   const payload = { artifactId: "quiz-1", attempt: 2, passed: true, score: 1 };
   const envelope = signTranscriptPayload(payload, pair);
@@ -227,3 +227,67 @@ test("end-to-end transcript v2: HTTP body parsing, state hydration, outbox grade
   assert.equal(directVerify.ok, true);
   assert.equal(directVerify.migrated, 1);
 });
+
+test("retiredUnits: store.verify passes for listed retired unit, fails when unlisted, and gen emits RETIRED_UNITS", async (t) => {
+  const { planWiring } = await import("./gen.js");
+  const { runCheck } = await import("./check.js");
+  const { RETIRED_UNITS } = await import("../shell/wiring.gen.js");
+
+  assert.deepEqual(RETIRED_UNITS, []);
+
+  // Store with historical event for a deleted cell ("legacy-quiz").
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "arch-retired-"));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const store = createStorage({ backend: "ndjson", dataDir });
+  store.append({
+    unitId: "legacy-quiz",
+    schemaVersion: 1,
+    schemaHash: "0123456789abcdef",
+    timestamp: "2026-01-01T00:00:00.000Z",
+    event: { type: "ping" },
+    effects: [],
+    state: { status: "ok" },
+  });
+
+  const withoutRetired = store.verify(UNITS, { retiredUnits: RETIRED_UNITS });
+  assert.equal(withoutRetired.ok, false);
+  assert.match(withoutRetired.error, /legacy-quiz/);
+
+  const withRetired = store.verify(UNITS, { retiredUnits: ["legacy-quiz"] });
+  assert.equal(withRetired.ok, true);
+  assert.equal(withRetired.count, 1);
+  store.close();
+
+  // planWiring emits deduplicated, sorted RETIRED_UNITS from package.json charter.retiredUnits.
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "arch-retired-gen-"));
+  t.after(() => fs.rmSync(repoDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(repoDir, "shell"), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, "cells", "catalog", "fixtures"), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({
+    name: "retired-test",
+    type: "module",
+    charter: { retiredUnits: ["zeta", "alpha", "zeta"] },
+  }));
+  fs.writeFileSync(path.join(repoDir, "cells", "catalog", "contract.json"), JSON.stringify({
+    id: "catalog",
+    version: 1,
+    in: { type: "object", additionalProperties: false, required: ["type"], properties: { type: { type: "string" } } },
+    out: { type: "object", additionalProperties: false, required: ["status"], properties: { status: { type: "string", enum: ["ok"] } } },
+    effects: [],
+    deps: [],
+  }));
+  fs.writeFileSync(path.join(repoDir, "cells", "catalog", "core.js"), `export function step() { return { state: { status: "ok" }, effects: [] }; }\n`);
+  const planned = planWiring(repoDir);
+  assert.match(planned.source, /export const RETIRED_UNITS = Object\.freeze\(\["alpha","zeta"\]\);/);
+
+  // Gate 5 rejects listing an active cell ID in charter.retiredUnits.
+  fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({
+    name: "retired-test",
+    type: "module",
+    charter: { retiredUnits: ["catalog"] },
+  }));
+  const badCheck = await runCheck(repoDir);
+  assert.equal(badCheck.ok, false);
+  assert.ok(badCheck.errors.some((e) => e.includes('charter.retiredUnits lists active cell "catalog"')));
+});
+
