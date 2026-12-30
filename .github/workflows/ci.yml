@@ -48,20 +48,31 @@ jobs:
           CHANGED=$(git diff --name-only "$BASELINE"...HEAD -- \
             .github/workflows \
             .githooks \
-            scripts/gates \
-            scripts/check.js \
+            scripts \
             AGENTS.md \
             package.json \
             ':(glob)cells/*/contract.json' \
             ':(glob)cells/*/fixtures/*')
           if [ -n "$CHANGED" ]; then
+            SCRIPTS_CHANGED=$(echo "$CHANGED" | grep '^scripts/' || true)
+            OTHER_CHANGED=$(echo "$CHANGED" | grep -v '^scripts/' || true)
             LIST=$(echo "$CHANGED" | tr '\n' ' ')
             echo "::warning title=Guardrail files modified::Review carefully: ${LIST}"
             {
               echo "### Guardrail Files Changed"
               echo ""
               echo "Baseline: \`$BASELINE\` (\`$BASE_REF\`)"
-              echo ""
-              echo "$CHANGED" | sed 's/^/- `/;s/$/`/'
+              if [ -n "$SCRIPTS_CHANGED" ]; then
+                SCRIPTS_COUNT=$(echo "$SCRIPTS_CHANGED" | wc -l | tr -d ' ')
+                echo ""
+                echo "**\`scripts/\` churn (${SCRIPTS_COUNT} file(s)):**"
+                echo "$SCRIPTS_CHANGED" | sed 's/^/- `/;s/$/`/'
+              fi
+              if [ -n "$OTHER_CHANGED" ]; then
+                OTHER_COUNT=$(echo "$OTHER_CHANGED" | wc -l | tr -d ' ')
+                echo ""
+                echo "**Contracts, fixtures, config & workflows (${OTHER_COUNT} file(s)):**"
+                echo "$OTHER_CHANGED" | sed 's/^/- `/;s/$/`/'
+              fi
             } >> "$GITHUB_STEP_SUMMARY"
           fi

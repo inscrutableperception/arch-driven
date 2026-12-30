@@ -67,6 +67,16 @@ npm run build   # syntax check across kernel/, cells/, shell/, scripts/
 npm test        # node --test (os.tmpdir() and 127.0.0.1:0, zero mocks)
 ```
 
+## 2 a.m. Incident Checklist
+
+Debug in `shell/`, `kernel/`, and the affected `cells/<id>/` — no harness deep-dive needed.
+
+1. **Isolate:** HTTP, shutdown, signing, persistence, or side effects → `shell/`; shared validation → `kernel/`; feature logic → `cells/<id>/`. Check `git log -n 10 --oneline` and revert a recent bad merge before debugging forward.
+2. **Reproduce:** Run `npm run build && npm run check:json && npm test`. Capture a minimal failing test or fixture input before editing code.
+3. **Fix narrowly:** Patch only the failing seam (no opportunistic refactors). Do not loosen `cells/*/contract.json` or shift existing `cells/*/fixtures/*.json` to pass — CI diffs against `--base` and flags it.
+4. **If a gate blocks a real hotfix:** Read the error code from `npm run check:json` and fix the code if it's quick. If it's a false positive during an outage (Gates 1–4 only; Gate 5 cannot be waived), add one temporary entry to `charter.waivers` in `package.json` (`{ gate, match, reason, expires }`) rather than editing the gate itself.
+5. **Ship:** Push a hotfix branch, open a PR against `main`, and merge once `build`, `check:ci`, and `test` pass. Verify production and note any waiver on the PR for daytime cleanup.
+
 ## Storage Adapter, Config Discipline & Operations
 
 - **Minimal Env Registry (`shell/env.js`, `<= 7` entries):** Env vars are reserved strictly for secrets or values that differ per host/deployment—never policy knobs (retries, timeouts, page sizes) or derived subpaths. Active vars: `HOST` (default `127.0.0.1` locally; set `0.0.0.0` only in container/deploy), `PORT` (`3000`), `NODE_ENV` (`development`), `EVENT_LOG_ENABLED` (`0`), `STORAGE_BACKEND` (`ndjson` or `sqlite`), `DATA_DIR` (`data`), and `CAPTURE_FIXTURES` (`0`, ignored in production). Gate 5 emits a non-blocking advisory if more than 7 entries are registered.
