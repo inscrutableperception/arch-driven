@@ -1,0 +1,9 @@
+{
+  "state": { "status": "ok", "attempts": 3, "grade": "failed", "passed": false, "lastScore": 0 },
+  "event": { "type": "submit_attempt", "artifactId": "quiz-1", "answer": "a", "choice": "a" },
+  "context": { "available": {} },
+  "expect": {
+    "state": { "status": "ok", "attempts": 3, "grade": "max_attempts", "passed": false, "lastScore": 0 },
+    "effects": []
+  }
+}

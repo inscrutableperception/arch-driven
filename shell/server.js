@@ -1,9 +1,12 @@
 import { createServer } from "node:http";
-import { createStorage } from "./storage.js";
-import { createShutdownHandler, isMainModule, runDispatch, runRecoverOutbox } from "./runtime.js";
+import { assertSchema } from "../kernel/validate.js";
+import { assertStoragePageShape, createStorage } from "./storage.js";
+import { createShutdownHandler, isMainModule, loadUnitState, runDispatch, runRecoverOutbox } from "./runtime.js";
 import { UNITS, ROUTES } from "./wiring.gen.js";
 import { env } from "./env.js";
 
+const MAX_BODY_BYTES = 64 * 1024;
+const OBJECT_BODY_SCHEMA = { type: "object" };
 const defaultStore = env.eventLogEnabled
   ? createStorage({ backend: env.storageBackend, dataDir: env.dataDir })
   : null;
@@ -26,6 +29,33 @@ function parseIntParam(url, name, fallback) {
   return Number.isNaN(n) ? fallback : n;
 }
 
+function httpError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    req.on("data", (chunk) => {
+      bytes += chunk.length;
+      if (bytes <= MAX_BODY_BYTES) chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (bytes > MAX_BODY_BYTES) {
+        return reject(httpError(413, `Request body exceeds ${MAX_BODY_BYTES} bytes`));
+      }
+      if (bytes === 0) return resolve({});
+      try {
+        resolve(assertSchema(OBJECT_BODY_SCHEMA, JSON.parse(Buffer.concat(chunks).toString("utf8")), "body"));
+      } catch {
+        reject(httpError(400, "Invalid JSON request body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
 const GET_ROUTES = {
   "/health": () => [200, { status: "ok" }],
   "/events/verify": () => {
@@ -35,10 +65,10 @@ const GET_ROUTES = {
   },
   "/events": (url) => {
     if (!defaultStore) return [200, { count: 0, total: 0, nextCursor: null, events: [] }];
-    const page = defaultStore.readPage({
+    const page = assertStoragePageShape(defaultStore.readPage({
       afterSeq: parseIntParam(url, "after", 0),
       limit: parseIntParam(url, "limit", 100),
-    });
+    }));
     return [200, { count: page.items.length, total: page.total, nextCursor: page.nextCursor, events: page.items }];
   },
 };
@@ -55,12 +85,14 @@ async function handleRequest(req, res) {
     }
     const cellRoute = CELL_ROUTES.get(`${req.method} ${url.pathname}`);
     if (cellRoute) {
-      const result = await dispatch(cellRoute.unitId, { type: cellRoute.eventType });
+      const body = req.method === "GET" ? {} : await readJsonBody(req);
+      const prevState = loadUnitState(defaultStore, cellRoute.unitId);
+      const result = await dispatch(cellRoute.unitId, { ...body, type: cellRoute.eventType }, { prevState });
       return sendJson(res, 200, result);
     }
     return sendJson(res, 404, { status: "not_found" });
   } catch (err) {
-    return sendJson(res, 500, { ok: false, error: err.message });
+    return sendJson(res, err.statusCode ?? 500, { ok: false, error: err.message });
   }
 }
 

@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { canonicalJson, schemaDigestOf } from "../kernel/replay.js";
+import { canonicalJson } from "../kernel/validate.js";
+import { schemaDigestOf } from "../kernel/replay.js";
+import { tokenize } from "./tokenize.js";
 
 export { schemaDigestOf };
 
@@ -29,6 +31,79 @@ export function listUnitDirs(targetRoot = process.cwd()) {
     : [];
 }
 
+function parseUnitsFromWiringTokens(source) {
+  const units = {};
+  const tokens = tokenize(source);
+  const isBrace = (t, v) => t?.kind === "punct" && t.value === v;
+
+  for (let i = 0; i < tokens.length; i++) {
+    if (!(tokens[i].kind === "ident" && tokens[i].value === "UNITS")) continue;
+    let j = i + 1;
+    while (j < tokens.length && !isBrace(tokens[j], "{")) j++;
+    if (j >= tokens.length) break;
+
+    let depth = 0;
+    let k = j;
+    while (k < tokens.length) {
+      const tok = tokens[k];
+      if (isBrace(tok, "{")) {
+        depth++;
+        k++;
+        continue;
+      }
+      if (isBrace(tok, "}")) {
+        depth--;
+        k++;
+        if (depth === 0) break;
+        continue;
+      }
+      // Top-level property inside UNITS: "<id>": Object.freeze({ ... })
+      if (depth === 1 && tok.kind === "string" && tokens[k + 1]?.value === ":") {
+        const unitId = tok.value;
+        let objStart = k + 2;
+        while (objStart < tokens.length && !isBrace(tokens[objStart], "{")) objStart++;
+        if (objStart >= tokens.length) break;
+
+        let innerDepth = 0;
+        let m = objStart;
+        let version = null;
+        let schemaHash = null;
+        while (m < tokens.length) {
+          const mt = tokens[m];
+          if (isBrace(mt, "{")) {
+            innerDepth++;
+            m++;
+            continue;
+          }
+          if (isBrace(mt, "}")) {
+            innerDepth--;
+            m++;
+            if (innerDepth === 0) break;
+            continue;
+          }
+          if (innerDepth === 1 && (mt.kind === "string" || mt.kind === "ident") && tokens[m + 1]?.value === ":") {
+            const valTok = tokens[m + 2];
+            if (mt.value === "version" && valTok?.kind === "number") {
+              version = Number(valTok.value);
+            } else if (mt.value === "schemaHash" && valTok?.kind === "string") {
+              schemaHash = valTok.value;
+            }
+          }
+          m++;
+        }
+        if (Number.isInteger(version) && typeof schemaHash === "string") {
+          units[unitId] = { version, schemaHash };
+        }
+        k = m;
+        continue;
+      }
+      k++;
+    }
+    break;
+  }
+  return units;
+}
+
 export function readBaselineUnits(targetRoot = process.cwd()) {
   let source = "";
   try {
@@ -43,21 +118,8 @@ export function readBaselineUnits(targetRoot = process.cwd()) {
       source = fs.readFileSync(localWiring, "utf8");
     }
   }
-
-  const units = {};
-  const entryRe = /"([a-z][a-z0-9-]*)":\s*Object\.freeze\(\{([\s\S]*?)\n\s*\}\)/g;
-  for (const match of source.matchAll(entryRe)) {
-    const body = match[2];
-    const verMatch = body.match(/"version"\s*:\s*(\d+)/);
-    const hashMatch = body.match(/"schemaHash"\s*:\s*"([0-9a-f]+)"/);
-    if (verMatch && hashMatch) {
-      units[match[1]] = {
-        version: Number(verMatch[1]),
-        schemaHash: hashMatch[1],
-      };
-    }
-  }
-  return units;
+  if (!source) return {};
+  return parseUnitsFromWiringTokens(source);
 }
 
 export function planWiring(targetRoot = process.cwd()) {

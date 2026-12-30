@@ -1,16 +1,32 @@
 // Shell dispatch, live boolean sibling availability, typed effect validation,
-// unified effect handler metadata, async safe fixture capture, and symlink-safe entrypoint helper.
+// runtime seam option checks, unified handler metadata, async safe fixture capture, and state hydration.
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertSchema, deepFreeze } from "../kernel/validate.js";
-import { DEFAULT_OUTBOX_MAX_ATTEMPTS, drainOutbox } from "./storage.js";
+import { DEFAULT_OUTBOX_MAX_ATTEMPTS, assertEffectMetaShape, drainOutbox } from "./storage.js";
 import { UNITS, ALL_EFFECTS } from "./wiring.gen.js";
 import * as effects from "./effects.js";
 import { env } from "./env.js";
 
 const ALLOWED_EFFECTS = new Set(ALL_EFFECTS);
+const DISPATCH_OPTS_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    prevState: { type: "object" },
+    available: { type: "object" },
+    store: { anyOf: [{ type: "null" }, { type: "object" }] },
+    timestamp: { type: "string", minLength: 1 },
+    captureDir: { type: "string", minLength: 1 },
+    maxAttempts: { type: "integer", minimum: 1 },
+  },
+};
+
+function assertDispatchOpts(opts) {
+  assertSchema(DISPATCH_OPTS_SCHEMA, opts, "runDispatch.opts");
+}
 
 export function isMainModule(metaUrl, argv1) {
   if (!argv1) return false;
@@ -33,6 +49,14 @@ export function buildAvailableMap(unitId, overrides = {}, units = UNITS) {
   return Object.freeze(map);
 }
 
+export function loadUnitState(store, unitId) {
+  if (!store) return {};
+  const verified = store.verify(UNITS);
+  return verified.ok && verified.states && Object.hasOwn(verified.states, unitId)
+    ? verified.states[unitId]
+    : {};
+}
+
 let captureSeq = 0;
 async function maybeCapture(unitId, state, event, context, expect, captureDir = env.captureDir) {
   if (!env.captureFixtures) return;
@@ -44,18 +68,16 @@ async function maybeCapture(unitId, state, event, context, expect, captureDir = 
 }
 
 let directSeq = 0;
-export async function runDispatch(
-  unitId,
-  event,
-  {
+export async function runDispatch(unitId, event, opts = {}) {
+  assertDispatchOpts(opts);
+  const {
     prevState = {},
     available = {},
     store = null,
     timestamp = new Date().toISOString(),
     captureDir = env.captureDir,
     maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS,
-  } = {},
-) {
+  } = opts;
   if (!Object.hasOwn(UNITS, unitId)) throw new Error(`Unknown unit: ${unitId}`);
   const unit = UNITS[unitId];
   const resolvedAvailable = buildAvailableMap(unitId, available, UNITS);
@@ -109,18 +131,22 @@ export async function runDispatch(
   const seq = ++directSeq;
   for (let idx = 0; idx < emitted.length; idx++) {
     const ef = emitted[idx];
-    const meta = {
+    const meta = assertEffectMetaShape({
       idempotencyKey: `direct:${unitId}:${seq}:${idx}:${ef.type}`,
       seq,
       unitId,
       attempt: 1,
-    };
+    });
     await effects[ef.type](ef.payload, meta);
   }
   return res.state;
 }
 
-export function runRecoverOutbox(store, { maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS } = {}) {
+export function runRecoverOutbox(store, opts = {}) {
+  if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+    throw new Error("runRecoverOutbox options must be a plain object");
+  }
+  const { maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS } = opts;
   return drainOutbox(store, effects, {
     allowedEffects: ALLOWED_EFFECTS,
     maxAttempts,

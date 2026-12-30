@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { canonicalJson } from "../../kernel/validate.js";
 import { isValidIsoDate } from "../contract.js";
 import { ADVISORY_MAX_DAYS, daysBetweenIso } from "../diagnostics.js";
 import { listUnitDirs, readBaselineUnits, schemaHashOf } from "../gen.js";
@@ -8,12 +10,140 @@ import { countCodeBranches, countCodeLines, tokenize } from "../tokenize.js";
 
 const MAX_DEPS = 4;
 const MAX_EFFECTS = 6;
+const MAX_CELL_LINES = 150;
+const MAX_CELL_BRANCHES = 20;
 const MAX_SHELL_LINES = 200;
 const MAX_SHELL_BRANCHES = 20;
+const MAX_SHELL_MODULE_LINES = 350;
+const MAX_SHELL_MODULE_BRANCHES = 45;
 const MAX_ENV_VARS = 7;
 const MAX_HARNESS_FILE_LINES = 650;
-const SHELL_WATCH_FILES = ["shell/server.js", "shell/effects.js"];
+const SHELL_STRICT_FILES = new Set(["shell/server.js", "shell/effects.js"]);
 const VALID_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+function gitShowHead(root, relPath) {
+  try {
+    return execFileSync("git", ["show", `HEAD:${relPath}`], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return null;
+  }
+}
+
+function diffSchemaLoosening(prevSchema, nextSchema, where, findings) {
+  if (!prevSchema || typeof prevSchema !== "object") return;
+  if (!nextSchema || typeof nextSchema !== "object") {
+    findings.push(`${where}: schema removed or replaced with non-object`);
+    return;
+  }
+
+  if (prevSchema.type !== undefined && nextSchema.type === undefined) {
+    findings.push(`${where}: removed type constraint "${prevSchema.type}"`);
+  }
+  if ("const" in prevSchema && (!("const" in nextSchema) || nextSchema.const !== prevSchema.const)) {
+    findings.push(`${where}: changed/removed const constraint (${JSON.stringify(prevSchema.const)})`);
+  }
+  if (prevSchema.additionalProperties === false && nextSchema.additionalProperties !== false) {
+    findings.push(`${where}: loosened additionalProperties: false`);
+  }
+  if (prevSchema.uniqueItems === true && nextSchema.uniqueItems !== true) {
+    findings.push(`${where}: removed uniqueItems: true`);
+  }
+  if (prevSchema.pattern !== undefined && nextSchema.pattern === undefined) {
+    findings.push(`${where}: removed pattern constraint`);
+  }
+
+  for (const key of ["minLength", "minItems", "minimum"]) {
+    if (typeof prevSchema[key] === "number") {
+      if (typeof nextSchema[key] !== "number" || nextSchema[key] < prevSchema[key]) {
+        findings.push(`${where}: lowered/removed ${key} (${prevSchema[key]} → ${nextSchema[key] ?? "none"})`);
+      }
+    }
+  }
+  for (const key of ["maxLength", "maxItems", "maximum"]) {
+    if (typeof prevSchema[key] === "number") {
+      if (typeof nextSchema[key] !== "number" || nextSchema[key] > prevSchema[key]) {
+        findings.push(`${where}: raised/removed ${key} (${prevSchema[key]} → ${nextSchema[key] ?? "none"})`);
+      }
+    }
+  }
+
+  if (Array.isArray(prevSchema.required)) {
+    const nextReq = new Set(Array.isArray(nextSchema.required) ? nextSchema.required : []);
+    for (const reqKey of prevSchema.required) {
+      if (!nextReq.has(reqKey)) {
+        findings.push(`${where}: removed required property "${reqKey}"`);
+      }
+    }
+  }
+
+  if (Array.isArray(prevSchema.enum)) {
+    if (!Array.isArray(nextSchema.enum)) {
+      findings.push(`${where}: removed enum constraint`);
+    } else {
+      const prevSet = new Set(prevSchema.enum.map((v) => canonicalJson(v)));
+      const added = nextSchema.enum.filter((v) => !prevSet.has(canonicalJson(v)));
+      if (added.length > 0) {
+        findings.push(`${where}: widened enum with ${added.map((v) => JSON.stringify(v)).join(", ")}`);
+      }
+    }
+  }
+
+  for (const unionKey of ["oneOf", "anyOf"]) {
+    if (Array.isArray(prevSchema[unionKey])) {
+      if (!Array.isArray(nextSchema[unionKey]) || nextSchema[unionKey].length > prevSchema[unionKey].length) {
+        findings.push(`${where}: widened/removed ${unionKey} constraint`);
+      }
+    }
+  }
+
+  if (prevSchema.properties && typeof prevSchema.properties === "object") {
+    const nextProps = nextSchema.properties && typeof nextSchema.properties === "object" ? nextSchema.properties : {};
+    for (const [propKey, prevSub] of Object.entries(prevSchema.properties)) {
+      if (Object.hasOwn(nextProps, propKey)) {
+        diffSchemaLoosening(prevSub, nextProps[propKey], `${where}.properties.${propKey}`, findings);
+      }
+    }
+  }
+  if (prevSchema.items && typeof prevSchema.items === "object" && nextSchema.items && typeof nextSchema.items === "object") {
+    diffSchemaLoosening(prevSchema.items, nextSchema.items, `${where}.items`, findings);
+  }
+}
+
+export function detectContractLoosening(prevDoc, nextDoc, label = nextDoc?.id ?? "cell") {
+  const findings = [];
+  if (!prevDoc || typeof prevDoc !== "object" || !nextDoc || typeof nextDoc !== "object") {
+    return findings;
+  }
+
+  diffSchemaLoosening(prevDoc.in, nextDoc.in, `${label}.in`, findings);
+  diffSchemaLoosening(prevDoc.out, nextDoc.out, `${label}.out`, findings);
+
+  if (prevDoc.effectSchemas && typeof prevDoc.effectSchemas === "object") {
+    const nextEs = nextDoc.effectSchemas && typeof nextDoc.effectSchemas === "object" ? nextDoc.effectSchemas : {};
+    for (const [efName, prevSub] of Object.entries(prevDoc.effectSchemas)) {
+      if (!Object.hasOwn(nextEs, efName)) {
+        findings.push(`${label}.effectSchemas.${efName}: dropped effect payload schema`);
+      } else {
+        diffSchemaLoosening(prevSub, nextEs[efName], `${label}.effectSchemas.${efName}`, findings);
+      }
+    }
+  }
+
+  if (prevDoc.degradedWhenAbsent && typeof prevDoc.degradedWhenAbsent === "object") {
+    const nextDeg = nextDoc.degradedWhenAbsent && typeof nextDoc.degradedWhenAbsent === "object" ? nextDoc.degradedWhenAbsent : {};
+    for (const depId of Object.keys(prevDoc.degradedWhenAbsent)) {
+      if (!Object.hasOwn(nextDeg, depId)) {
+        findings.push(`${label}.degradedWhenAbsent.${depId}: dropped degradation requirement`);
+      }
+    }
+  }
+
+  return findings;
+}
 
 function countRegisteredEnvVars(envPath) {
   const tokens = tokenize(fs.readFileSync(envPath, "utf8"));
@@ -111,6 +241,58 @@ export async function runGate5Evolution(ctx, today = new Date().toISOString().sl
         `${doc.id}: in/out schema changed at v${doc.version} — run node scripts/gen.js to auto-bump to v${prev.version + 1} and add upcast in kernel/upcast.js`,
         "G2_SCHEMA_DRIFT",
       );
+    }
+
+    // Human-approval gate: detect contract loosening against HEAD even after a version bump.
+    const headContractRaw = gitShowHead(root, `cells/${doc.id}/contract.json`);
+    let headContract = null;
+    if (headContractRaw) {
+      try {
+        headContract = JSON.parse(headContractRaw);
+        const loosening = detectContractLoosening(headContract, doc, `cells/${doc.id}/contract.json`);
+        for (const msg of loosening) {
+          fail(
+            5,
+            `Contract loosening (human review required; cannot auto-clear via version bump or waiver): ${msg}`,
+            "G5_CONTRACT_LOOSENING",
+          );
+        }
+      } catch {
+        // Ignore unparseable historical contract JSON.
+      }
+    }
+
+    // Fixture-shift check: flag existing fixture expect edits paired with core.js changes at same version.
+    if (headContract && headContract.version === doc.version) {
+      const headCore = gitShowHead(root, `cells/${doc.id}/core.js`);
+      const corePath = path.join(unitDir, "core.js");
+      const currCore = fs.existsSync(corePath) ? fs.readFileSync(corePath, "utf8") : null;
+      if (headCore !== null && currCore !== null && headCore !== currCore) {
+        const fxDir = path.join(unitDir, "fixtures");
+        if (fs.existsSync(fxDir)) {
+          for (const fxName of fs.readdirSync(fxDir).filter((n) => n.endsWith(".json")).sort()) {
+            const headFxRaw = gitShowHead(root, `cells/${doc.id}/fixtures/${fxName}`);
+            if (!headFxRaw) continue;
+            try {
+              const prevFx = JSON.parse(headFxRaw);
+              const currFx = JSON.parse(fs.readFileSync(path.join(fxDir, fxName), "utf8"));
+              if (
+                prevFx?.expect !== undefined &&
+                currFx?.expect !== undefined &&
+                canonicalJson(prevFx.expect) !== canonicalJson(currFx.expect)
+              ) {
+                fail(
+                  5,
+                  `Fixture expect shifted alongside core.js change at v${doc.version}: cells/${doc.id}/fixtures/${fxName} — fix root cause or review intentional bump`,
+                  "G5_FIXTURE_SHIFT",
+                );
+              }
+            } catch {
+              // Invalid JSON reported by Gate 2.
+            }
+          }
+        }
+      }
     }
 
     if (Number.isInteger(doc.version) && doc.version > 1) {
@@ -233,17 +415,23 @@ export function collectAdvisories(
     }
   }
 
-  for (const relFile of SHELL_WATCH_FILES) {
-    const full = path.join(root, relFile);
-    if (!fs.existsSync(full)) continue;
-    const raw = fs.readFileSync(full, "utf8");
-    const lineCount = countCodeLines(raw);
-    const branchCount = countCodeBranches(raw);
-    if (lineCount > MAX_SHELL_LINES) {
-      pushAdv("ADV_SHELL_COMPLEXITY", `Large shell file: ${relFile} has ${lineCount} code lines (recommended <= ${MAX_SHELL_LINES}; move pure logic into cells/)`);
-    }
-    if (branchCount > MAX_SHELL_BRANCHES) {
-      pushAdv("ADV_SHELL_COMPLEXITY", `High shell branching: ${relFile} has ${branchCount} branches (recommended <= ${MAX_SHELL_BRANCHES}; move decisions into cells/ or adapters/)`);
+  const shellDir = path.join(root, "shell");
+  if (fs.existsSync(shellDir) && walkJs) {
+    for (const full of walkJs(shellDir)) {
+      const relFile = rel(full);
+      if (relFile === "shell/wiring.gen.js" || full.endsWith(".test.js")) continue;
+      const raw = fs.readFileSync(full, "utf8");
+      const lineCount = countCodeLines(raw);
+      const branchCount = countCodeBranches(raw);
+      const isStrict = SHELL_STRICT_FILES.has(relFile);
+      const maxLines = isStrict ? MAX_SHELL_LINES : MAX_SHELL_MODULE_LINES;
+      const maxBranches = isStrict ? MAX_SHELL_BRANCHES : MAX_SHELL_MODULE_BRANCHES;
+      if (lineCount > maxLines) {
+        pushAdv("ADV_SHELL_COMPLEXITY", `Large shell file: ${relFile} has ${lineCount} code lines (recommended <= ${maxLines}; move pure logic into cells/)`);
+      }
+      if (branchCount > maxBranches) {
+        pushAdv("ADV_SHELL_COMPLEXITY", `High shell branching: ${relFile} has ${branchCount} branches (recommended <= ${maxBranches}; move decisions into cells/ or adapters/)`);
+      }
     }
   }
 
@@ -270,6 +458,18 @@ export function collectAdvisories(
     }
     if (effectsCount > MAX_EFFECTS) {
       pushAdv("ADV_CONTRACT_CAP", `High effects count: ${label} declares ${effectsCount} effects (recommended <= ${MAX_EFFECTS})`);
+    }
+    const corePath = path.join(unitDir, "core.js");
+    if (fs.existsSync(corePath)) {
+      const coreRaw = fs.readFileSync(corePath, "utf8");
+      const coreLines = countCodeLines(coreRaw);
+      const coreBranches = countCodeBranches(coreRaw);
+      if (coreLines > MAX_CELL_LINES) {
+        pushAdv("ADV_CELL_COMPLEXITY", `Large cell core: ${label}/core.js has ${coreLines} code lines (recommended <= ${MAX_CELL_LINES})`);
+      }
+      if (coreBranches > MAX_CELL_BRANCHES) {
+        pushAdv("ADV_CELL_COMPLEXITY", `High cell branching: ${label}/core.js has ${coreBranches} branches (recommended <= ${MAX_CELL_BRANCHES})`);
+      }
     }
     if (Number.isInteger(doc.version) && doc.version > 1 && getHistoricalFixtures(unitDir, doc.version).length === 0) {
       pushAdv("ADV_MISSING_HIST_FIXTURE", `Missing historical fixture: ${label} is at v${doc.version} without any fixture carrying schemaVersion < ${doc.version}`);

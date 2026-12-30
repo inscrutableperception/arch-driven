@@ -7,9 +7,17 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { extractExportedHandlers, extractExports, extractImports, findProcessEnvReads, tokenize } from "../tokenize.js";
+import {
+  analyzePureTokens,
+  extractExportedHandlers,
+  extractExports,
+  extractImports,
+  findProcessEnvReads,
+  tokenize,
+} from "../tokenize.js";
 
 export const ROOT_ALLOWED_FILES = Object.freeze([
+  "AGENTS.md",
   "CHARTER.md",
   "README.md",
   "PRESERVATION.md",
@@ -69,42 +77,68 @@ function walkDirAll(dir) {
   });
 }
 
+function resolveLocalTarget(fromFile, spec) {
+  if (!spec.startsWith(".")) return null;
+  const base = path.resolve(path.dirname(fromFile), spec);
+  return [base, `${base}.js`, `${base}.mjs`, path.join(base, "index.js")]
+    .find((c) => fs.existsSync(c) && fs.statSync(c).isFile()) ?? null;
+}
+
 function collectUsedExports(root, walkJs) {
   const usedByTarget = new Map(); // resolvedAbsPath -> Set<importedName | "*">
+  const markUsed = (target, name) => {
+    if (!usedByTarget.has(target)) usedByTarget.set(target, new Set());
+    usedByTarget.get(target).add(name);
+  };
+
   const scanDirs = ["kernel", "shell", "scripts", "cells"];
   for (const sub of scanDirs) {
     for (const f of walkJs(path.join(root, sub))) {
       const src = fs.readFileSync(f, "utf8");
-      const { importBindings, staticSpecs } = extractImports(tokenize(src));
+      const tokens = tokenize(src);
+      const { importBindings, reExportBindings } = extractImports(tokens);
+      const nsLocalToTarget = new Map();
+
       // Record named/default/namespace bindings pointing to local files.
       for (const b of importBindings) {
-        if (!b.spec.startsWith(".")) continue;
-        const base = path.resolve(path.dirname(f), b.spec);
-        const hit = [base, `${base}.js`, `${base}.mjs`, path.join(base, "index.js")]
-          .find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
+        const hit = resolveLocalTarget(f, b.spec);
         if (!hit || hit === f) continue;
-        if (!usedByTarget.has(hit)) usedByTarget.set(hit, new Set());
-        usedByTarget.get(hit).add(b.kind === "namespace" ? "*" : b.imported);
+        if (b.kind === "namespace") {
+          nsLocalToTarget.set(b.local, hit);
+        } else {
+          markUsed(hit, b.imported);
+        }
       }
-      // Handle `export { foo } from "./bar.js"` and `export * from "./bar.js"`.
-      for (const { spec } of staticSpecs) {
-        if (!spec.startsWith(".")) continue;
-        const base = path.resolve(path.dirname(f), spec);
-        const hit = [base, `${base}.js`, `${base}.mjs`, path.join(base, "index.js")]
-          .find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
-        if (!hit || hit === f) continue;
-        const reExportRe = new RegExp(`export\\s+(?:\\*|\\{([^}]*)\\})\\s+from\\s+["']${spec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`, "g");
-        for (const m of src.matchAll(reExportRe)) {
-          if (!usedByTarget.has(hit)) usedByTarget.set(hit, new Set());
-          if (!m[1]) {
-            usedByTarget.get(hit).add("*");
-          } else {
-            for (const part of m[1].split(",")) {
-              const name = part.trim().split(/\s+as\s+/)[0]?.trim();
-              if (name) usedByTarget.get(hit).add(name);
-            }
+
+      // Track member accesses on namespace imports instead of blindly marking "*".
+      if (nsLocalToTarget.size > 0) {
+        const { memberAccesses } = analyzePureTokens(tokens);
+        const accessedNs = new Set();
+        for (const acc of memberAccesses) {
+          const hit = nsLocalToTarget.get(acc.object);
+          if (!hit) continue;
+          accessedNs.add(acc.object);
+          markUsed(hit, acc.prop);
+        }
+        // Check for dynamic bracket access (`ns[expr]`), passing ns directly, or destructuring.
+        for (let i = 0; i < tokens.length; i++) {
+          const tok = tokens[i];
+          if (tok.kind !== "ident" || !nsLocalToTarget.has(tok.value)) continue;
+          const prev = tokens[i - 1];
+          const next = tokens[i + 1];
+          if (prev?.value === "as" || (prev?.kind === "keyword" && prev.value === "import")) continue;
+          if (next?.value === ".") continue;
+          if (next?.value === "[" || (prev?.value !== "void" && !accessedNs.has(tok.value))) {
+            markUsed(nsLocalToTarget.get(tok.value), "*");
           }
         }
+      }
+
+      // Handle `export { foo } from "./bar.js"` and `export * from "./bar.js"` via tokenizer.
+      for (const re of reExportBindings) {
+        const hit = resolveLocalTarget(f, re.spec);
+        if (!hit || hit === f) continue;
+        markUsed(hit, re.imported);
       }
     }
   }
@@ -220,18 +254,24 @@ export function runGate4({ root, cellsDir, cells, units, imported, unusedFiles, 
 
   const declaredEffects = new Set();
   const unwiredDeps = new Set();
+  const serverRaw = fs.existsSync(serverPath) ? fs.readFileSync(serverPath, "utf8") : "";
+  const serverImports = serverRaw ? extractImports(tokenize(serverRaw)).importBindings : [];
+  const serverUsesWiring = serverImports.some((b) => b.spec.endsWith("wiring.gen.js") || b.spec.endsWith("runtime.js"));
   for (const [, , cp] of units) {
     if (!fs.existsSync(cp)) continue;
     const doc = readJson(cp);
     for (const ef of doc.effects ?? []) declaredEffects.add(ef);
     for (const dep of doc.deps ?? []) {
       const depCore = path.join(cellsDir, dep, "core.js");
-      if (fs.existsSync(depCore) && !imported.has(depCore)) unwiredDeps.add(dep);
+      if (!fs.existsSync(depCore)) continue;
+      if (!imported.has(depCore) || (!serverUsesWiring && !serverRaw.includes(`cells/${dep}/`))) {
+        unwiredDeps.add(dep);
+      }
     }
   }
   if (unwiredDeps.size > 0) {
     const list = [...unwiredDeps].join(", ");
-    fail(4, `Unwired deps: ${list} (import in shell/server.js, remove from contract.json deps, or delete cells/<name>/)`, "G4_UNWIRED_DEP");
+    fail(4, `Unwired deps: ${list} (wire shell/wiring.gen.js or runtime.js in shell/server.js, remove from contract.json deps, or delete cells/<name>/)`, "G4_UNWIRED_DEP");
   }
 
   const effectsPath = path.join(root, "shell", "effects.js");

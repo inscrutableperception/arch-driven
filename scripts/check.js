@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertDiagnosticCompleteness, createDiagnostic } from "./diagnostics.js";
+import { assertDiagnosticCompleteness, createDiagnostic, lookupDiagnosticRule } from "./diagnostics.js";
 import { runGate1 } from "./gates/gate1.js";
 import { runGate2 } from "./gates/gate2.js";
 import { runGate3 } from "./gates/gate3.js";
@@ -16,6 +16,7 @@ import {
   appendPureGlobal,
   appendWaiver,
   buildMenuEntries,
+  explainDiagnosticCode,
   explainMessage,
   formatEntryDetail,
   formatReport,
@@ -28,6 +29,7 @@ export {
   appendPureGlobal,
   appendWaiver,
   buildMenuEntries,
+  explainDiagnosticCode,
   explainMessage,
   formatEntryDetail,
   formatReport,
@@ -51,48 +53,7 @@ function walkJs(dir) {
   });
 }
 
-function inferCode(gate, msg) {
-  if (gate === 1) {
-    if (/forbidden test mock/.test(msg)) return "G1_TEST_MOCK";
-    if (/unknown global/.test(msg)) return "G1_UNKNOWN_GLOBAL";
-    if (/forbidden "/.test(msg)) return "G1_FORBIDDEN_GLOBAL";
-    if (/adapter|shellAllowlist/.test(msg)) return "G1_ADAPTER_LIMIT";
-    return "G1_IMPORT_BOUNDARY";
-  }
-  if (gate === 3) {
-    return /ENV_KEYS/.test(msg) ? "G3_ENV_SYNC" : "G3_GEN_SYNC";
-  }
-  if (gate === 4) {
-    if (/Missing entrypoint/.test(msg)) return "G4_MISSING_ENTRYPOINT";
-    if (/Missing handlers/.test(msg)) return "G4_MISSING_HANDLER";
-    if (/Dead handlers/.test(msg)) return "G4_DEAD_HANDLER";
-    if (/dangling ref/.test(msg)) return "G4_DANGLING_REF";
-    if (/Unwired deps/.test(msg)) return "G4_UNWIRED_DEP";
-    if (/process\.env/.test(msg)) return "G4_ENV_READ";
-    if (/orphan.*cell|unexpected directory inside cell/.test(msg)) return "G4_CELL_ORPHAN";
-    if (/inside shell\//.test(msg)) return "G4_SHELL_ORPHAN";
-    if (/top-level/.test(msg)) return "G4_ROOT_ORPHAN";
-    if (/unused\/incomplete fixture|non-JSON orphan/.test(msg)) return "G4_UNUSED_FIXTURE";
-    if (/unused export/.test(msg)) return "G4_UNUSED_EXPORT";
-    return "G4_SHELL_ORPHAN";
-  }
-  if (/Expired waiver|charter\.waivers/.test(msg)) return "G2_WAIVER_INVALID";
-  if (/Disabled cell/.test(msg)) return "G2_DISABLED_CELL";
-  if (/requires kernel\/upcast\.js|upcast/.test(msg)) return "G2_UPCAST_REQUIRED";
-  if (/schema changed/.test(msg)) return "G2_SCHEMA_DRIFT";
-  if (/sensitive/.test(msg)) return "G2_SENSITIVE_FIXTURE";
-  if (/mutated/.test(msg)) return "G2_INPUT_MUTATION";
-  if (/missing core\.js/.test(msg)) return "G2_MISSING_CORE";
-  if (/effect must be a/.test(msg)) return "G2_EFFECT_SHAPE";
-  if (/\.payload/.test(msg)) return "G2_EFFECT_PAYLOAD";
-  if (/undeclared effect|Undeclared effects/.test(msg)) return "G2_UNDECLARED_EFFECT";
-  if (/Unreachable effects/.test(msg)) return "G2_UNREACHABLE_EFFECT";
-  if (/Unreachable out\.status/.test(msg)) return "G2_UNREACHABLE_STATUS";
-  if (/Unread deps/.test(msg)) return "G2_UNREAD_DEP";
-  if (/degraded/.test(msg)) return "G2_DEGRADATION_CONTRACT";
-  if (/not exercised by saved fixtures/.test(msg)) return "G2_FIXTURE_COVERAGE";
-  return "G2_CONTRACT_SCHEMA";
-}
+// All gates emit explicit diagnostic codes directly; no regex inference table.
 
 export function applySafeFixes(root = process.cwd(), checkResult) {
   const applied = [];
@@ -185,7 +146,10 @@ export async function runCheck(
   const exploreAdvisories = [];
   let splitCandidates = [];
   let hasGate1Error = false;
-  const fail = (gate, msg, code = inferCode(gate, msg)) => {
+  const fail = (gate, msg, code) => {
+    if (!code || !lookupDiagnosticRule(code)) {
+      throw new Error(`Gate ${gate} emitted unregistered or missing diagnostic code "${code}" for: ${msg}`);
+    }
     if (gate === 1) hasGate1Error = true;
     rawErrors.push({ gate, msg, code });
   };
@@ -270,7 +234,11 @@ export async function runCheck(
   const activeWaivers = resolveWaivers(charter.waivers, today, fail);
   const remainingErrors = [];
   for (const err of rawErrors) {
-    const hit = activeWaivers.find((w) => w.gate === err.gate && err.msg.includes(w.match));
+    const rule = lookupDiagnosticRule(err.code);
+    const canWaive = rule ? rule.waivable !== false && err.gate !== 5 : false;
+    const hit = canWaive
+      ? activeWaivers.find((w) => w.gate === err.gate && err.msg.includes(w.match))
+      : null;
     if (hit) hit.used = true;
     else remainingErrors.push(err);
   }
@@ -290,7 +258,7 @@ export async function runCheck(
     ...advisoryItems.map((a) => createDiagnostic(a.code, { severity: "advisory", message: a.message, since: a.since ?? null })),
   ];
 
-  const groupedErrors = [1, 2, 3, 4]
+  const groupedErrors = [1, 2, 3, 4, 5]
     .map((g) => ({
       gate: g,
       title: STAGE_TITLES[g],

@@ -73,9 +73,9 @@ export const UNITS = Object.freeze({
   "deps": [], step: step_1
   }),
   "transcript": Object.freeze({
-  "version": 1,
-  "schemaHash": "6c2bfb87f9c3ade4",
-  "schemaDigest": "ee5759bf0e8887ec1bc14fe767ef8a4797f1c4dac7c9d69f60d6255f0158a6d0",
+  "version": 2,
+  "schemaHash": "d22370b868fc50c4",
+  "schemaDigest": "a94fe937ba9f7c8149464b379ed0bea7cdac1fe4b7951a5b54cc3b203a19327d",
   "in": {
     "type": "object",
     "additionalProperties": false,
@@ -84,7 +84,26 @@ export const UNITS = Object.freeze({
     ],
     "properties": {
       "type": {
-        "type": "string"
+        "type": "string",
+        "enum": [
+          "submit_attempt",
+          "reset"
+        ]
+      },
+      "artifactId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "choice": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
       }
     }
   },
@@ -92,7 +111,11 @@ export const UNITS = Object.freeze({
     "type": "object",
     "additionalProperties": false,
     "required": [
-      "status"
+      "status",
+      "attempts",
+      "grade",
+      "passed",
+      "lastScore"
     ],
     "properties": {
       "status": {
@@ -100,15 +123,126 @@ export const UNITS = Object.freeze({
         "enum": [
           "ok"
         ]
+      },
+      "attempts": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "grade": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "passed",
+          "failed",
+          "max_attempts"
+        ]
+      },
+      "passed": {
+        "type": "boolean"
+      },
+      "lastScore": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
       }
     }
   },
   "effects": [
+    "grade_submission",
     "sign_transcript"
   ],
-  "deps": [], step: step_2
+  "effectSchemas": {
+    "grade_submission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "answer",
+        "choice",
+        "attempt",
+        "maxAttempts"
+      ],
+      "properties": {
+        "artifactId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "answer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "choice": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "sign_transcript": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "attempt",
+        "passed",
+        "score"
+      ],
+      "properties": {
+        "artifactId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    }
+  },
+  "deps": [],
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/transcript/submit",
+      "eventType": "submit_attempt"
+    },
+    {
+      "method": "POST",
+      "path": "/transcript/reset",
+      "eventType": "reset"
+    }
+  ], step: step_2
   }),
 });
-export const ALL_EFFECTS = Object.freeze(["sign_transcript"]);
+export const ALL_EFFECTS = Object.freeze(["grade_submission","sign_transcript"]);
 export const NAV = Object.freeze({});
-export const ROUTES = Object.freeze([]);
+export const ROUTES = Object.freeze([
+  {
+    "unitId": "transcript",
+    "method": "POST",
+    "path": "/transcript/reset",
+    "eventType": "reset"
+  },
+  {
+    "unitId": "transcript",
+    "method": "POST",
+    "path": "/transcript/submit",
+    "eventType": "submit_attempt"
+  }
+]);

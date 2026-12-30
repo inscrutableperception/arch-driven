@@ -5,8 +5,8 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { canonicalJson } from "../kernel/validate.js";
 import {
-  canonicalJson,
   exportSchemaRecord,
   replayLog,
   schemaDigestOf,

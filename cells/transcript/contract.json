@@ -1,6 +1,6 @@
 {
   "id": "transcript",
-  "version": 1,
+  "version": 2,
   "in": {
     "type": "object",
     "additionalProperties": false,
@@ -9,7 +9,26 @@
     ],
     "properties": {
       "type": {
-        "type": "string"
+        "type": "string",
+        "enum": [
+          "submit_attempt",
+          "reset"
+        ]
+      },
+      "artifactId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "answer": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "choice": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
       }
     }
   },
@@ -17,15 +36,121 @@
     "type": "object",
     "additionalProperties": false,
     "required": [
-      "status"
+      "status",
+      "attempts",
+      "grade",
+      "passed",
+      "lastScore"
     ],
     "properties": {
       "status": {
         "type": "string",
-        "enum": [ "ok" ]
+        "enum": [
+          "ok"
+        ]
+      },
+      "attempts": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "grade": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "passed",
+          "failed",
+          "max_attempts"
+        ]
+      },
+      "passed": {
+        "type": "boolean"
+      },
+      "lastScore": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
       }
     }
   },
-  "effects": [ "sign_transcript" ],
+  "effects": [
+    "grade_submission",
+    "sign_transcript"
+  ],
+  "effectSchemas": {
+    "grade_submission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "answer",
+        "choice",
+        "attempt",
+        "maxAttempts"
+      ],
+      "properties": {
+        "artifactId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "answer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "choice": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "sign_transcript": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "attempt",
+        "passed",
+        "score"
+      ],
+      "properties": {
+        "artifactId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    }
+  },
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/transcript/submit",
+      "eventType": "submit_attempt"
+    },
+    {
+      "method": "POST",
+      "path": "/transcript/reset",
+      "eventType": "reset"
+    }
+  ],
   "deps": []
 }

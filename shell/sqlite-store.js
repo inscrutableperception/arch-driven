@@ -3,7 +3,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { canonicalJson, createEnvelope, replayLog, schemaDigestOf, verifyLogIntegrity } from "../kernel/replay.js";
+import { canonicalJson } from "../kernel/validate.js";
+import { createEnvelope, replayLog, schemaDigestOf, verifyLogIntegrity } from "../kernel/replay.js";
 
 const DB_FILENAME = "archive.sqlite";
 
@@ -232,13 +233,14 @@ export function createSqliteStore(dataDir) {
       insertEnvelope(envelope);
       const created = rawItems.map((ef, index) => {
         const effectType = typeof ef === "string" ? ef : ef.type;
+        const effectPayload = typeof ef === "string" ? ef : (ef.payload ?? {});
         const item = {
           id: `${envelope.seq}-${index}-${effectType}`,
           idempotencyKey: `${payload.unitId}:${envelope.seq}:${index}:${effectType}`,
           seq: envelope.seq,
           unitId: payload.unitId,
           effectType,
-          payload: ef,
+          payload: effectPayload,
           status: "pending",
           attempts: 0,
           lastError: null,

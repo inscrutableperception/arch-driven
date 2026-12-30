@@ -69,12 +69,12 @@ function contractSchema(expectedId) {
   };
 }
 
-export function validateSchema(schema, value, where, fail) {
+export function validateSchema(schema, value, where, fail, code = "G2_CONTRACT_SCHEMA") {
   const errors = checkSchema(schema, value, where);
-  for (const msg of errors) fail(2, msg);
+  for (const msg of errors) fail(2, msg, code);
   return errors.length === 0;
 }
 
 export function validateContract(doc, relPath, expectedId, fail) {
-  return validateSchema(contractSchema(expectedId), doc, relPath, fail);
+  return validateSchema(contractSchema(expectedId), doc, relPath, fail, "G2_CONTRACT_SCHEMA");
 }

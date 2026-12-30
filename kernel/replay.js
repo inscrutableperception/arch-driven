@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import { canonicalJson, deepFreeze, validateSchema } from "./validate.js";
 import { upcast, upcastTo } from "./upcast.js";
 
-export { canonicalJson };
-
 const FULL_SHA256_RE = /^[0-9a-f]{64}$/;
 
 export function sha256Hex(value) {

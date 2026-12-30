@@ -174,9 +174,13 @@ test("sabotage 9: verifies buildAvailableMap boolean defaults and unified handle
   assert.deepEqual(buildAvailableMap("catalog", {}, fakeUnits), { comments: true, missing: false });
   assert.deepEqual(buildAvailableMap("catalog", { comments: 0 }, fakeUnits), { comments: false, missing: false });
 
-  // Verify live runDispatch on transcript cell passes structured { type, payload } cleanly with store === null.
-  const out = await runDispatch("transcript", { type: "transcript_ping" }, { store: null });
-  assert.deepEqual(out, { status: "ok" });
+  // Verify live runDispatch on transcript v2 passes structured { type, payload } cleanly with store === null.
+  const out = await runDispatch(
+    "transcript",
+    { type: "submit_attempt", artifactId: "quiz-1", answer: "a", choice: "a" },
+    { store: null },
+  );
+  assert.deepEqual(out, { status: "ok", attempts: 1, grade: "passed", passed: true, lastScore: 1 });
 });
 
 test("sabotage 10: detects .env.example / deploy/env.example drift from ENV_KEYS and fixes via --fix", async (t) => {
@@ -291,20 +295,26 @@ test("sabotage 16: real-repo N-cell deletion ablation keeps check:ci green and /
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `arch-ablation-${dropCell}-`));
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-    for (const entry of ["CHARTER.md", "README.md", "PRESERVATION.md", "FORMAT.md", "LICENSE", "CITATION.cff", "package.json", ".env.example", ".gitignore", "cells", "kernel", "shell", "scripts", "deploy", ".githooks", ".github", ".agents"]) {
+    for (const entry of ["AGENTS.md", "CHARTER.md", "README.md", "PRESERVATION.md", "FORMAT.md", "LICENSE", "CITATION.cff", "package.json", ".env.example", ".gitignore", "cells", "kernel", "shell", "scripts", "deploy", ".githooks", ".github", ".agents"]) {
       fs.cpSync(path.resolve(entry), path.join(tmp, entry), { recursive: true });
     }
 
     const contract = JSON.parse(fs.readFileSync(path.join(tmp, "cells", dropCell, "contract.json"), "utf8"));
     fs.rmSync(path.join(tmp, "cells", dropCell), { recursive: true, force: true });
 
-    // Remove effects owned solely by the deleted cell from shell/effects.js.
+    // Remove effects (and transcript-only shell helpers) owned solely by the deleted cell.
     if ((contract.effects ?? []).length > 0) {
       const remainingEffects = new Set();
       for (const c of realCells) {
         if (c === dropCell) continue;
         const doc = JSON.parse(fs.readFileSync(path.join(tmp, "cells", c, "contract.json"), "utf8"));
         for (const ef of doc.effects ?? []) remainingEffects.add(ef);
+      }
+      if (dropCell === "transcript") {
+        for (const helper of ["shell/grader.js", "shell/signer.js"]) {
+          const full = path.join(tmp, helper);
+          if (fs.existsSync(full)) fs.rmSync(full);
+        }
       }
       const nextHandlers = [...remainingEffects]
         .map((ef) => `export function ${ef}(payload, meta) { return { ok: true, payload, meta }; }`)
@@ -346,3 +356,148 @@ test("sabotage 16: real-repo N-cell deletion ablation keeps check:ci green and /
     child.kill("SIGTERM");
   }
 });
+
+function initGitHead(dir) {
+  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["add", "."], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "baseline"], { cwd: dir, stdio: "ignore" });
+}
+
+test("sabotage 17: contract loosening stays flagged after version bump and cannot be cleared by charter.waivers", async (t) => {
+  const dir = makeRepo(t, {
+    ...baseCell("catalog", {
+      contract: {
+        effects: ["append_event"],
+        effectSchemas: {
+          append_event: {
+            type: "object",
+            additionalProperties: false,
+            required: ["id"],
+            properties: { id: { type: "string", minLength: 2 } },
+          },
+        },
+        out: {
+          type: "object",
+          additionalProperties: false,
+          required: ["status"],
+          properties: { status: { type: "string", enum: ["ok"] } },
+        },
+      },
+      core: `export function step() { return { state: { status: "ok" }, effects: [{ type: "append_event", payload: { id: "ab" } }] }; }\n`,
+    }),
+    "kernel/upcast.js": `export function upcast(_u, _v, ev) { return { ...ev }; }\n`,
+    "shell/server.js": [
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
+      `import { upcast } from "../kernel/upcast.js";`,
+      `import { UNITS } from "./wiring.gen.js";`,
+      `import { append_event } from "./effects.js";`,
+      `import { step as catalogStep } from "../cells/catalog/core.js";`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema; void upcast; void UNITS; void append_event; void catalogStep;`,
+      "",
+    ].join("\n"),
+  });
+  initGitHead(dir);
+
+  // Loosen contract: bump version to 2, drop effectSchemas, widen out.status enum, AND add waiver!
+  const cp = path.join(dir, "cells/catalog/contract.json");
+  const loosened = JSON.parse(fs.readFileSync(cp, "utf8"));
+  loosened.version = 2;
+  delete loosened.effectSchemas;
+  loosened.out.additionalProperties = true;
+  loosened.out.properties.status.enum.push("fallback");
+  fs.writeFileSync(cp, `${JSON.stringify(loosened, null, 2)}\n`);
+
+  const pkgPath = path.join(dir, "package.json");
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  pkg.charter.waivers = [
+    { gate: 5, match: "Contract loosening", reason: "agent attempt", expires: "2099-01-01" },
+  ];
+  fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
+  generateAll(dir);
+
+  const res = await runCheck(dir, { today: "2027-01-01" });
+  const err = res.errors.join("\n");
+  assert.equal(res.ok, false);
+  assert.match(err, /Contract loosening.*dropped effect payload schema/);
+  assert.match(err, /Contract loosening.*additionalProperties: false/);
+  assert.match(err, /Contract loosening.*widened enum.*"fallback"/);
+  assert.ok(res.diagnostics.every((d) => d.code !== "G5_CONTRACT_LOOSENING" || d.waivable === false));
+});
+
+test("sabotage 18: flags fixture expect shift alongside core.js change at same contract version", async (t) => {
+  const dir = makeRepo(t, {
+    ...baseCell("catalog", {
+      core: `export function step() { return { state: { status: "ok" }, effects: [] }; }\n`,
+      fixture: {
+        state: {},
+        event: { type: "ping" },
+        context: { available: {} },
+        expect: { state: { status: "ok" }, effects: [] },
+      },
+    }),
+  });
+  initGitHead(dir);
+
+  fs.writeFileSync(
+    path.join(dir, "cells/catalog/core.js"),
+    `export function step() { return { state: { status: "ok" }, effects: [{ type: "append_event", payload: {} }] }; }\n`,
+  );
+  const fxPath = path.join(dir, "cells/catalog/fixtures/basic.json");
+  const fx = JSON.parse(fs.readFileSync(fxPath, "utf8"));
+  fx.expect.effects = [{ type: "append_event", payload: {} }];
+  fs.writeFileSync(fxPath, `${JSON.stringify(fx, null, 2)}\n`);
+
+  const res = await runCheck(dir);
+  assert.equal(res.ok, false);
+  assert.match(res.errors.join("\n"), /Fixture expect shifted alongside core\.js change at v1/);
+  assert.ok(res.diagnostics.some((d) => d.code === "G5_FIXTURE_SHIFT" && d.waivable === false));
+});
+
+test("sabotage 19: catches unused export inside a namespace-imported shell module", async (t) => {
+  const dir = makeRepo(t, {
+    "shell/helpers.js": `export function used() { return 1; }\nexport function unused() { return 2; }\n`,
+    "shell/server.js": [
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
+      `import { UNITS } from "./wiring.gen.js";`,
+      `import { append_event } from "./effects.js";`,
+      `import * as helpers from "./helpers.js";`,
+      `import { step as catalogStep } from "../cells/catalog/core.js";`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema;`,
+      `void UNITS; void append_event; void catalogStep; helpers.used();`,
+      "",
+    ].join("\n"),
+  });
+  const res = await runCheck(dir);
+  const err = res.errors.join("\n");
+  assert.equal(res.ok, false);
+  assert.match(err, /shell\/helpers\.js: unused export "unused"/);
+  assert.ok(!err.includes(`unused export "used"`));
+});
+
+test("sabotage 20: emits ADV_CELL_COMPLEXITY when core.js exceeds branch cap", async (t) => {
+  const branches = Array.from({ length: 22 }, (_, i) => `  if (event.type === "k${i}") return { state: { status: "ok" }, effects: [] };`).join("\n");
+  const dir = makeRepo(t, {
+    ...baseCell("branchy", {
+      core: `export function step(_s, event) {\n${branches}\n  return { state: { status: "ok" }, effects: [] };\n}\n`,
+    }),
+  });
+  const res = await runCheck(dir);
+  assert.ok(res.advisories.some((a) => a.includes("High cell branching: cells/branchy/core.js")));
+});
+
+test("sabotage 21: G4_UNWIRED_DEP catches declared dep when server.js never wires wiring.gen.js or runtime.js", async (t) => {
+  const dir = makeRepo(t, {
+    ...baseCell("comments"),
+    ...baseCell("catalog", {
+      contract: { deps: ["comments"] },
+      core: `export function step(_s, _e, ctx) { return { state: { status: ctx.available.comments ? "ok" : "ok" }, effects: [] }; }\n`,
+    }),
+    "shell/server.js": `import { assertSchema } from "../kernel/validate.js";\nvoid assertSchema;\n`,
+  });
+  const res = await runCheck(dir);
+  assert.equal(res.ok, false);
+  assert.match(res.errors.join("\n"), /Unwired deps: comments/);
+});
+

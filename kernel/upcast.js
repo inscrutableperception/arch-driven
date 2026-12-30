@@ -1,7 +1,13 @@
 // Pure event-schema upcaster. Add per-unit migrations here whenever a cell bumps past v1.
-export function upcast(_unitId, _fromVersion, event) {
+export function upcast(unitId, fromVersion, event) {
   if (!event || typeof event !== "object" || Array.isArray(event)) {
     throw new Error("upcast expects a plain event object");
+  }
+  if (unitId === "transcript" && fromVersion === 1) {
+    if (event.type === "transcript_ping" || event.type === "ping") {
+      return { type: "reset" };
+    }
+    return { ...event };
   }
   return { ...event };
 }

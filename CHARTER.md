@@ -11,7 +11,7 @@ Every cell holds exactly three items (scaffold via `npm run new-cell -- <name>`)
 Sibling availability is always boolean `context.available.<dep>` (`true` present, `false` absent). Effects are `{ type, payload }` objects validated against optional `effectSchemas`. Extra files inside `cells/<name>/` fail Gate 4.
 
 ## Layout & Allowlist
-Root files: `CHARTER.md`, `README.md`, `PRESERVATION.md`, `FORMAT.md`, `LICENSE`, `CITATION.cff`, `package.json`, `.env.example`, `.gitignore`.
+Root files: `AGENTS.md`, `CHARTER.md`, `README.md`, `PRESERVATION.md`, `FORMAT.md`, `LICENSE`, `CITATION.cff`, `package.json`, `.env.example`, `.gitignore`.
 Root dirs: `cells/`, `kernel/`, `shell/`, `scripts/`, `deploy/`, `.githooks/`, `.github/`, `.agents/`. Unlisted top-level entries fail Gate 4.
 
 ## Dependency Rule (One-Way)

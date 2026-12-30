@@ -5,7 +5,8 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { canonicalJson, createEnvelope, replayLog, verifyLogIntegrity } from "../kernel/replay.js";
+import { canonicalJson } from "../kernel/validate.js";
+import { createEnvelope, replayLog, verifyLogIntegrity } from "../kernel/replay.js";
 
 const LOG_FILENAME = "events.ndjson";
 const SNAPSHOT_FILENAME = "snapshot.json";
@@ -182,13 +183,14 @@ export function createEventStore(dataDir) {
     const existing = readOutboxAll();
     const staged = rawItems.map((ef, index) => {
       const effectType = typeof ef === "string" ? ef : ef.type;
+      const effectPayload = typeof ef === "string" ? ef : (ef.payload ?? {});
       return {
         id: `${envelope.seq}-${index}-${effectType}`,
         idempotencyKey: `${unitId}:${envelope.seq}:${index}:${effectType}`,
         seq: envelope.seq,
         unitId,
         effectType,
-        payload: ef,
+        payload: effectPayload,
         status: "staged",
         expectedEntryHash: envelope.entryHash,
         attempts: 0,

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "state": {},
+  "event": { "type": "transcript_ping" },
+  "context": { "available": {} },
+  "expect": {
+    "state": { "status": "ok", "attempts": 0, "grade": "idle", "passed": false, "lastScore": 0 },
+    "effects": []
+  }
+}

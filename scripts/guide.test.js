@@ -6,6 +6,7 @@ import {
   appendPureGlobal,
   appendWaiver,
   buildMenuEntries,
+  explainDiagnosticCode,
   explainMessage,
   extractUnknownGlobal,
   formatEntryDetail,
@@ -50,10 +51,18 @@ test("buildMenuEntries preserves real gate numbers and marks waiver eligibility"
   assert.equal(entries[3].canWaive, false);
 });
 
-test("explainMessage matches known prefixes and falls back cleanly", () => {
-  const known = explainMessage("Dead handlers: append_event");
+test("explainDiagnosticCode reads directly from central DIAGNOSTIC_RULES and marks loosening non-waivable", () => {
+  const known = explainDiagnosticCode("G4_DEAD_HANDLER");
   assert.match(known.why, /shell\/effects\.js/);
   assert.match(known.how, /Delete the unused export/);
+  assert.equal(known.waivable, true);
+
+  const loosening = explainDiagnosticCode("G5_CONTRACT_LOOSENING");
+  assert.equal(loosening.waivable, false);
+  assert.match(loosening.how, /human/i);
+
+  const shift = explainDiagnosticCode("G5_FIXTURE_SHIFT");
+  assert.equal(shift.waivable, false);
 
   const unknown = explainMessage("Some future custom rule");
   assert.match(unknown.why, /CHARTER\.md/);
@@ -69,6 +78,10 @@ test("formatReport and formatEntryDetail render numbered menu and explanation bl
         title: "Regenerate derived files",
         items: ["shell/wiring.gen.js: out of sync with contract.json files"],
       },
+    ],
+    diagnostics: [
+      { code: "G3_GEN_SYNC", severity: "error", message: "shell/wiring.gen.js: out of sync with contract.json files" },
+      { code: "ADV_UNUSED_KERNEL_FILE", severity: "advisory", message: "Unused files: kernel/sha256.js (import or delete)" },
     ],
     advisories: ["Unused files: kernel/sha256.js (import or delete)"],
   };

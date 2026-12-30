@@ -150,6 +150,7 @@ export const DIAGNOSTIC_RULES = Object.freeze({
   G2_WAIVER_INVALID: {
     gate: 2,
     severity: "error",
+    waivable: false,
     why: "Temporary waivers in package.json charter.waivers must stay valid and expire on schedule.",
     how: "Fix malformed waiver fields or resolve the underlying error and delete the expired waiver.",
     fix: { kind: "manual", summary: "Fix or remove expired/invalid entry in charter.waivers." },
@@ -271,6 +272,31 @@ export const DIAGNOSTIC_RULES = Object.freeze({
     fix: { kind: "manual", summary: "Unexport or delete the unused function in kernel/ or shell/." },
   },
 
+  // Gate 5: Anti-Workaround, Loosening & Seam Integrity
+  G5_CONTRACT_LOOSENING: {
+    gate: 5,
+    severity: "error",
+    waivable: false,
+    why: "Relaxing contract.json constraints (widening enums/bounds, removing required keys or additionalProperties: false, or dropping effectSchemas) relative to HEAD weakens safety guarantees and cannot be cleared by a version bump or agent note.",
+    how: "Restore the stricter contract constraint or request explicit human PR review and approval before changing HEAD. Do not add an automated waiver.",
+    fix: { kind: "manual", summary: "Human review required: restore strict contract or approve loosening explicitly." },
+  },
+  G5_FIXTURE_SHIFT: {
+    gate: 5,
+    severity: "error",
+    waivable: false,
+    why: "An existing saved fixture's expect output changed alongside core.js edits without a contract version bump, risking masking a logic bug by editing the test expectation.",
+    how: "Fix the root cause in core.js or bump the contract version with an upcast migration and human review.",
+    fix: { kind: "manual", summary: "Restore fixture expectation and fix core.js root cause (or review intentional v+1 change)." },
+  },
+  G5_SEAM_CONTRACT: {
+    gate: 5,
+    severity: "error",
+    why: "A shell/kernel runtime option object or adapter return shape failed schema validation, indicating cross-file signature drift.",
+    how: "Match the documented flat options object or adapter return shape instead of silently renaming or dropping fields.",
+    fix: { kind: "manual", summary: "Align caller/adapter object shape with the seam contract." },
+  },
+
   // Advisories (non-blocking until expiry window)
   ADV_WAIVER_ACTIVE: {
     gate: null,
@@ -370,6 +396,13 @@ export const DIAGNOSTIC_RULES = Object.freeze({
     how: "Remove line 1 once step() implements real contract.json behavior.",
     fix: { kind: "manual", summary: "Implement step() and remove starter TODO comment." },
   },
+  ADV_CELL_COMPLEXITY: {
+    gate: null,
+    severity: "advisory",
+    why: "Keeping individual cells/*/core.js transitions compact prevents monolithic cells and makes review and deletion trivial.",
+    how: "Extract unrelated transitions into a sibling cell via `npm run new-cell -- <name>`.",
+    fix: { kind: "manual", summary: "Split oversized core.js logic into focused cells." },
+  },
   ADV_HARNESS_SIZE: {
     gate: null,
     severity: "advisory",
@@ -388,6 +421,7 @@ export function createDiagnostic(code, { message, gate, severity, location = nul
     code,
     gate: gate ?? rule.gate,
     severity: severity ?? rule.severity,
+    waivable: rule.waivable !== false && (severity ?? rule.severity) === "error",
     location,
     message,
     why: rule.why,
@@ -395,6 +429,12 @@ export function createDiagnostic(code, { message, gate, severity, location = nul
     fix: rule.fix,
     ...(since ? { since } : {}),
   };
+}
+
+export function lookupDiagnosticRule(code) {
+  return typeof code === "string" && Object.hasOwn(DIAGNOSTIC_RULES, code)
+    ? DIAGNOSTIC_RULES[code]
+    : null;
 }
 
 export function assertDiagnosticCompleteness(registry = DIAGNOSTIC_RULES) {

@@ -244,6 +244,7 @@ export function findSplitClusters(eventTrace) {
       ...[...info.effects].map((ef) => `effect:${ef}`),
       ...[...info.depsUsed].map((dep) => `dep:${dep}`),
       ...[...info.statuses].filter((st) => !ignoredStatuses.has(st)).map((st) => `status:${st}`),
+      ...[...(info.stateKeys ?? [])].map((sk) => `state:${sk}`),
     ];
     for (const tok of tokens) {
       if (!tokenToEvents.has(tok)) tokenToEvents.set(tok, []);
@@ -352,7 +353,7 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
     function runTransition(prevState, event, available) {
       const evKey = typeof event?.type === "string" ? event.type : canonicalJson(event);
       if (!eventTrace.has(evKey)) {
-        eventTrace.set(evKey, { effects: new Set(), depsUsed: new Set(), statuses: new Set() });
+        eventTrace.set(evKey, { effects: new Set(), depsUsed: new Set(), statuses: new Set(), stateKeys: new Set() });
       }
       const traceEntry = eventTrace.get(evKey);
 
@@ -385,6 +386,14 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
       if (typeof res.state?.status === "string") {
         reachedStatuses.add(res.state.status);
         traceEntry.statuses.add(res.state.status);
+      }
+      if (res.state && typeof res.state === "object") {
+        for (const key of Object.keys(res.state)) {
+          if (key === "status") continue;
+          if (canonicalJson(res.state[key]) !== canonicalJson(prevState?.[key])) {
+            traceEntry.stateKeys.add(key);
+          }
+        }
       }
       for (const ef of res.effects ?? []) {
         if (!ef || typeof ef !== "object" || Array.isArray(ef) || typeof ef.type !== "string") {

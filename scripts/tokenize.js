@@ -257,6 +257,7 @@ export function extractImports(tokens) {
   const dynamicSpecs = [];
   const dynamicComputed = [];
   const importBindings = []; // { spec, kind: 'named'|'default'|'namespace', imported, local }
+  const reExportBindings = []; // { spec, kind: 'named'|'namespace', imported, exported }
 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
@@ -317,6 +318,37 @@ export function extractImports(tokens) {
                 k++;
               }
             }
+          } else {
+            let k = 0;
+            while (k < clause.length) {
+              const c = clause[k];
+              if (c.kind === "punct" && c.value === "*") {
+                const exported = clause[k + 1]?.value === "as" && clause[k + 2]?.kind === "ident"
+                  ? clause[k + 2].value
+                  : "*";
+                reExportBindings.push({ spec, kind: "namespace", imported: "*", exported });
+                k += exported === "*" ? 1 : 3;
+              } else if (c.kind === "punct" && c.value === "{") {
+                k++;
+                while (k < clause.length && clause[k].value !== "}") {
+                  if (clause[k].kind === "ident") {
+                    const imported = clause[k].value;
+                    if (clause[k + 1]?.value === "as" && clause[k + 2]?.kind === "ident") {
+                      reExportBindings.push({ spec, kind: "named", imported, exported: clause[k + 2].value });
+                      k += 3;
+                    } else {
+                      reExportBindings.push({ spec, kind: "named", imported, exported: imported });
+                      k += 1;
+                    }
+                  } else {
+                    k++;
+                  }
+                }
+                k++;
+              } else {
+                k++;
+              }
+            }
           }
           i = j + 1;
           break;
@@ -332,7 +364,7 @@ export function extractImports(tokens) {
     }
   }
 
-  return { staticSpecs, dynamicSpecs, dynamicComputed, importBindings };
+  return { staticSpecs, dynamicSpecs, dynamicComputed, importBindings, reExportBindings };
 }
 
 function collectPatternBindings(tokens, startIdx, stopAtValues, out) {
@@ -563,36 +595,10 @@ export function analyzePureTokens(tokens) {
 }
 
 export function extractExportedHandlers(src) {
-  const tokens = tokenize(src);
-  const handled = new Set();
   const isHandlerName = (name) => /^[a-z][a-z0-9_]*$/.test(name);
-
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (t.kind !== "keyword" || t.value !== "export") continue;
-    const next = tokens[i + 1];
-    if (next?.kind === "keyword" && next.value === "async" && tokens[i + 2]?.value === "function" && tokens[i + 3]?.kind === "ident") {
-      if (isHandlerName(tokens[i + 3].value)) handled.add(tokens[i + 3].value);
-    } else if (next?.kind === "keyword" && next.value === "function" && tokens[i + 2]?.kind === "ident") {
-      if (isHandlerName(tokens[i + 2].value)) handled.add(tokens[i + 2].value);
-    } else if (next?.kind === "keyword" && ["const", "let", "var"].includes(next.value) && tokens[i + 2]?.kind === "ident" && tokens[i + 3]?.value === "=") {
-      if (isHandlerName(tokens[i + 2].value)) handled.add(tokens[i + 2].value);
-    } else if (next?.kind === "punct" && next.value === "{") {
-      let j = i + 2;
-      while (j < tokens.length && tokens[j].value !== "}") {
-        if (tokens[j].kind === "ident") {
-          if (tokens[j + 1]?.value === "as" && tokens[j + 2]?.kind === "ident") {
-            if (isHandlerName(tokens[j + 2].value)) handled.add(tokens[j + 2].value);
-            j += 3;
-          } else {
-            if (isHandlerName(tokens[j].value)) handled.add(tokens[j].value);
-            j++;
-          }
-        } else {
-          j++;
-        }
-      }
-    }
+  const handled = new Set();
+  for (const name of extractExports(src)) {
+    if (isHandlerName(name)) handled.add(name);
   }
   return handled;
 }
@@ -667,11 +673,13 @@ export function findTestMocks(src) {
     const next = tokens[i + 1];
     const prop = tokens[i + 2];
 
-    if (t.kind === "ident" && t.value === "t" && next?.value === "." && prop?.value === "mock") {
+    const prev = tokens[i - 1];
+    const isMemberProp = prev?.value === "." || prev?.value === "?.";
+    if (!isMemberProp && t.kind === "ident" && t.value === "t" && next?.value === "." && prop?.value === "mock") {
       hits.push({ label: "t.mock", line: t.line });
       continue;
     }
-    if (t.kind === "ident" && t.value === "mock" && next?.value === "." &&
+    if (!isMemberProp && t.kind === "ident" && t.value === "mock" && next?.value === "." &&
         ["fn", "method", "module", "timers", "getter", "property"].includes(prop?.value)) {
       hits.push({ label: `mock.${prop.value}`, line: t.line });
       continue;
