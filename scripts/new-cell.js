@@ -41,7 +41,7 @@ const contract = {
   deps: [],
 };
 
-const CORE_STUB = `// TODO: Match event.type→contract.in, state.status→contract.out.enum, effects→shell/effects.js, deps→context.available; return plain data only (no I/O or mutation).
+const CORE_STUB = `// TODO: Match event.type→contract.in, state.status→contract.out.enum, effects→{ type, payload }, deps→boolean context.available; return plain JSON only.
 export function step(state, event, context) {
   return { state: { status: "ok" }, effects: [] };
 }

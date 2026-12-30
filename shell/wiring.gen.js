@@ -111,3 +111,4 @@ export const UNITS = Object.freeze({
 });
 export const ALL_EFFECTS = Object.freeze(["sign_transcript"]);
 export const NAV = Object.freeze({});
+export const ROUTES = Object.freeze([]);

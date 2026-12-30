@@ -10,12 +10,12 @@ test("passes on a valid repo and groups non-blocking advisories", async (t) => {
     "kernel/unused.schema.json": { title: "Dead" },
     "shell/adapters/signer.js": `import * as jose from "jose";\nexport const sign = () => jose;\n`,
     "shell/server.js": [
-      `import { assertSchema } from "../kernel/validate.js";`,
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
       `import { UNITS } from "./wiring.gen.js";`,
       `import { append_event } from "./effects.js";`,
       `import { sign } from "./adapters/signer.js";`,
       `import { step as catalogStep } from "../cells/catalog/core.js";`,
-      `void assertSchema; void UNITS; void append_event; void sign; void catalogStep;`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema; void UNITS; void append_event; void sign; void catalogStep;`,
       "",
     ].join("\n"),
     ...baseCell("comments"),
@@ -72,7 +72,7 @@ test("gate 2 + explore: catches incomplete cells, bad saved fixtures, and unreac
       contract: {
         out: { type: "object", required: ["status"], properties: { status: { type: "string", enum: ["ok", "unavailable"] } } },
       },
-      core: `export function step() { return { state: { status: "ok" }, effects: ["sneaky_effect"] }; }\n`,
+      core: `export function step() { return { state: { status: "ok" }, effects: [{ type: "sneaky_effect", payload: {} }] }; }\n`,
       fixture: { state: {}, event: { type: "ping" }, context: {}, expect: { state: { status: "unavailable" }, effects: [] } },
     }),
   });

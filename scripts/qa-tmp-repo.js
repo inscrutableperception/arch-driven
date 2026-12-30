@@ -30,16 +30,16 @@ function repoDefaults() {
   return {
     ...baseCell("catalog", {
       contract: { effects: ["append_event"] },
-      core: `export function step() { return { state: { status: "ok" }, effects: ["append_event"] }; }\n`,
+      core: `export function step() { return { state: { status: "ok" }, effects: [{ type: "append_event", payload: {} }] }; }\n`,
     }),
     "kernel/validate.js": VALIDATE_SRC,
     "shell/effects.js": `export function append_event() {}\n`,
     "shell/server.js": [
-      `import { assertSchema } from "../kernel/validate.js";`,
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
       `import { UNITS } from "./wiring.gen.js";`,
       `import { append_event } from "./effects.js";`,
       `import { step as catalogStep } from "../cells/catalog/core.js";`,
-      `void assertSchema; void UNITS; void append_event; void catalogStep;`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema; void UNITS; void append_event; void catalogStep;`,
       "",
     ].join("\n"),
   };

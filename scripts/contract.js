@@ -22,7 +22,28 @@ function contractSchema(expectedId) {
       in: { type: "object" },
       out: { type: "object" },
       effects: { type: "array", items: { type: "string", pattern: EFFECT_PATTERN } },
+      effectSchemas: {
+        type: "object",
+        additionalProperties: { type: "object" },
+      },
       deps: { type: "array", items: { type: "string", pattern: ID_PATTERN } },
+      degradedWhenAbsent: {
+        type: "object",
+        additionalProperties: { type: "string", minLength: 1 },
+      },
+      routes: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["method", "path", "eventType"],
+          properties: {
+            method: { type: "string", enum: ["GET", "POST", "PUT", "DELETE"] },
+            path: { type: "string", pattern: "^/[a-zA-Z0-9/_:-]*$" },
+            eventType: { type: "string", minLength: 1 },
+          },
+        },
+      },
       nav: {
         type: "object",
         additionalProperties: false,

@@ -27,7 +27,7 @@ const EXPLANATION_RULES = [
     how: "Review whether the intrinsic is deterministic; optionally add it to charter.pureGlobals or charter.forbiddenGlobals explicitly.",
   },
   {
-    match: /^forbidden "|forbidden "/,
+    match: /^forbidden "/,
     why: "Pure modules (kernel/ and cells/*/core.js) must return the same output for the same inputs without reading host state or clocks.",
     how: "Pass timestamps, random IDs, or environment values into step(state, event, context) from shell/ instead of calling host globals directly.",
   },

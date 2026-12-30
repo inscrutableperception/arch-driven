@@ -1,3 +1,3 @@
-export function sign_transcript(payload) {
-  return { ok: true, payload };
+export function sign_transcript(payload, meta) {
+  return { ok: true, payload, meta };
 }

@@ -4,7 +4,7 @@
 import { createEventStore } from "./event-store.js";
 import { createSqliteStore } from "./sqlite-store.js";
 
-export const STORAGE_METHODS = Object.freeze([
+const STORAGE_METHODS = Object.freeze([
   "append",
   "appendWithOutbox",
   "readAll",
@@ -22,16 +22,20 @@ const BACKENDS = {
   sqlite: (dataDir) => createSqliteStore(dataDir),
 };
 
-export function assertStorageAdapter(adapter) {
+export function assertAdapterContract(name, adapter, requiredMethods) {
   if (!adapter || typeof adapter !== "object") {
-    throw new Error("Storage adapter must be an object");
+    throw new Error(`${name} adapter must be an object`);
   }
-  for (const method of STORAGE_METHODS) {
+  for (const method of requiredMethods) {
     if (typeof adapter[method] !== "function") {
-      throw new Error(`Storage adapter missing required method: "${method}"`);
+      throw new Error(`${name} adapter missing required method: "${method}"`);
     }
   }
   return adapter;
+}
+
+export function assertStorageAdapter(adapter) {
+  return assertAdapterContract("Storage", adapter, STORAGE_METHODS);
 }
 
 export function createStorage({ backend = "ndjson", dataDir, adapters = BACKENDS } = {}) {

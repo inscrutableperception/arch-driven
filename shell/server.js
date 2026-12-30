@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { createStorage } from "./storage.js";
 import { createShutdownHandler, isMainModule, runDispatch, runRecoverOutbox } from "./runtime.js";
-import { UNITS } from "./wiring.gen.js";
+import { UNITS, ROUTES } from "./wiring.gen.js";
 import { env } from "./env.js";
 
 const defaultStore = env.eventLogEnabled
@@ -43,13 +43,22 @@ const GET_ROUTES = {
   },
 };
 
-function handleRequest(req, res) {
+const CELL_ROUTES = new Map(ROUTES.map((rt) => [`${rt.method} ${rt.path}`, rt]));
+
+async function handleRequest(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  const handler = req.method === "GET" ? GET_ROUTES[url.pathname] : undefined;
-  if (!handler) return sendJson(res, 404, { status: "not_found" });
+  const builtin = req.method === "GET" ? GET_ROUTES[url.pathname] : undefined;
   try {
-    const [status, body] = handler(url);
-    return sendJson(res, status, body);
+    if (builtin) {
+      const [status, body] = builtin(url);
+      return sendJson(res, status, body);
+    }
+    const cellRoute = CELL_ROUTES.get(`${req.method} ${url.pathname}`);
+    if (cellRoute) {
+      const result = await dispatch(cellRoute.unitId, { type: cellRoute.eventType });
+      return sendJson(res, 200, result);
+    }
+    return sendJson(res, 404, { status: "not_found" });
   } catch (err) {
     return sendJson(res, 500, { ok: false, error: err.message });
   }

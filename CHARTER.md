@@ -1,36 +1,35 @@
 # CHARTER
 
-Single source of truth for humans and agents targeting a pragmatic 10–20 year low-churn service. Keep this file under one screen.
+Single source of truth for humans and agents targeting a 10–20 year low-churn service. Keep under ~400 words.
 
 ## Unit Shape (`cells/<name>/`)
-Every unit exposes the same three files (scaffold with `node scripts/new-cell.js <name>`):
-- `contract.json` — `{ id, version, in, out, effects, deps }` (no duplicates, no self-deps)
-- `core.js` — pure `(state, event, context) => { state, effects }` (never mutate `state`, `event`, or `context`)
-- `fixtures/*.json` — saved snapshots (optional `schemaVersion` replays older events through `kernel/upcast.js`)
+Every cell holds exactly three items (scaffold via `npm run new-cell -- <name>`):
+- `contract.json` — `{ id, version, in, out, effects, deps }` (optional `effectSchemas`, `degradedWhenAbsent`, `routes`, `nav`, `deprecated`; no duplicates or self-deps).
+- `core.js` — pure `(state, event, context) => { state, effects }` returning new plain JSON objects without mutating inputs.
+- `fixtures/*.json` — scrubbed snapshots containing `event` and `expect`; saved fixtures must exercise every declared effect and dep.
 
-Outside `cells/`: `kernel/` (`validate.js`, `upcast.js`, `replay.js`), `shell/` (`env.js`, `storage.js`, `event-store.js`, `runtime.js`, `server.js`, `effects.js`, single-package adapters), `scripts/` (`check.js`, `tokenize.js`, `guide-core.js`, `guide.js`, `explore.js`).
+Sibling availability is always boolean `context.available.<dep>` (`true` present, `false` absent). Effects are `{ type, payload }` objects validated against optional `effectSchemas`. Extra files inside `cells/<name>/` fail Gate 4.
 
-## Contracts, Evolution & Durable History
-- Breaking `in` or `out` changes auto-bump integer `version` on `npm run gen` (preview: `npm run gen:dry`); `version > 1` requires `upcast(unitId, fromVersion, event)` in `kernel/upcast.js`.
-- Optional `deprecated: { date, disableDate?, reason, replacement? }` warns after `date` and fails Gate 2 on/after `disableDate`.
-- Optional durable event log (`EVENT_LOG_ENABLED=1`, `STORAGE_BACKEND=ndjson|sqlite`, `DATA_DIR`) sits behind `shell/storage.js` with crash-atomic persist-before-effects outbox (single attempt by default: `pending -> completed | failed`, explicit manual replay) and SHA-256 chain replay verified by `kernel/replay.js` (supports `verify-only` retired-cell mode and anchored segments).
-- Preservation specs live in `FORMAT.md` (CC0-1.0 exported schemas & OAIS metadata), `PRESERVATION.md`, and `LICENSE` (MIT code, copyright `inscrutableperception`).
-- Bounded exceptions live in `package.json` under `charter.waivers` (`{ gate, match, reason, expires }`); approved/blocked custom globals live in `charter.pureGlobals` and `charter.forbiddenGlobals`.
+## Layout & Allowlist
+Root files: `CHARTER.md`, `README.md`, `PRESERVATION.md`, `FORMAT.md`, `LICENSE`, `CITATION.cff`, `package.json`, `.env.example`, `.gitignore`.
+Root dirs: `cells/`, `kernel/`, `shell/`, `scripts/`, `deploy/`, `.githooks/`, `.github/`, `.agents/`. Unlisted top-level entries fail Gate 4.
 
 ## Dependency Rule (One-Way)
-- `kernel/` → `kernel/` and `node:crypto` (`createHash` import only; zero third-party packages)
-- `core.js` (`cells/*`) → own `contract.json` only (zero third-party packages; no cross-cell imports)
-- `shell/adapters/` → at most one allowlisted third-party package per adapter file
-- `shell/` entrypoints → `kernel/`, `cells/`, `shell/adapters/`, `shell/env.js`, `shell/storage.js`, `shell/runtime.js`, and Node built-ins
+- `kernel/` → `kernel/` and `node:crypto` (`createHash` only; zero packages).
+- `cells/*` → own `contract.json` only (zero packages; no cross-cell imports).
+- `shell/adapters/` → at most one allowlisted package (`charter.shellAllowlist`); expose shared contract tests matching `assertAdapterContract`.
+- `shell/` → `kernel/`, `cells/`, `shell/adapters/`, `shell/env.js`, `shell/storage.js`, `shell/runtime.js`, Node built-ins.
 
-## Purity & Config Rules
-- Pure code (`kernel/`, `core.js`): tokenizer-checked 3-tier globals — explicit deny (`Date`, `Math.random`, `eval`, `Function`, `globalThis`, `Intl`, host globals) → pre-seeded pure JS (`charter.pureGlobals`) → read-only bare `node:vm` auto-allow with advisory (never auto-edits `package.json`) → unknown global blocks (1-key `[p]`/`[b]`/`[w]` in `guide.js`).
-- Runtime config: read `process.env` in `shell/env.js` only (blocking Gate 4). Env vars are only for secrets or values that differ per host/deployment — never policy knobs (retries, timeouts, page sizes) or derived subpaths; keep `shell/env.js` <= 7 entries (advisory if exceeded).
-- Tests (`*.test.js`): no mocks, stubs, or monkeypatching; use `os.tmpdir()` and `127.0.0.1:0`.
+## Purity, Evolution, Config & Tests
+- Pure code (`kernel/`, `cells/*`): tokenizer-checked 3-tier globals (deny → `pureGlobals` → read-only bare `node:vm` advisory → block unknown).
+- Schema changes auto-bump `version` on `npm run gen`; `version > 1` requires `upcast` in `kernel/upcast.js`.
+- Runtime config: read `process.env` in `shell/env.js` only (`<= 7` deployment vars, synced with `.env.example` and `deploy/env.example`).
+- Tests (`*.test.js`): no mocks, stubs, or monkeypatching; use scrubbed fixtures, `os.tmpdir()`, and `127.0.0.1:0`.
+- Temporary exceptions use time-boxed `charter.waivers`. Aged advisories (`> 30` days since `since`) promote to blocking errors.
 
-## Single Gate
-Run `npm run check` (`npm run check:ci` in CI/hooks; enable hook via `git config core.hooksPath .githooks`):
-1. One-way imports, tokenizer purity & 3-tier globals, `createHash` allowlist, adapter allowlist
-2. `contract.json`, regex safety, `schemaHash`/`upcast.js`, `deprecated`, input immutability, PII keys & values, fixtures, multi-pass exploration, `charter.waivers` expiry
-3. `shell/wiring.gen.js` read-only sync check
-4. Shell wiring (`server.js`, `effects.js` all export styles), dangling refs, `shell/env.js` single registry & `<= 7` cap advisory, unused files
+## Single Gate (`npm run check` / `check:ci` / `--json` / `--fix`)
+1. One-way imports, tokenizer purity, adapter allowlist, no test mocks.
+2. Contracts, typed effect payloads, fixtures & coverage, unread deps, `degradedWhenAbsent`.
+3. `shell/wiring.gen.js` (`UNITS`, `ALL_EFFECTS`, `NAV`, `ROUTES`) and env-example sync.
+4. Orphans (cell, shell, root), unused fixtures, unused exports, dangling refs, `process.env`, handler parity.
+5. Schema drift, `upcast.js`, `deprecated`, waiver & advisory expiry, harness size budget.

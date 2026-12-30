@@ -312,6 +312,10 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
   const unreachableStatuses = [];
   const unreachableEffects = [];
   const undeclaredEffects = [];
+  const invalidEffectShapes = [];
+  const payloadErrors = [];
+  const unreadDeps = [];
+  const degradationErrors = [];
   const splitCandidates = [];
   const truncations = [];
 
@@ -332,9 +336,13 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
 
     const declaredDeps = new Set(doc.deps ?? []);
     const allowedEffects = new Set(doc.effects ?? []);
+    const allDepsUsed = new Set();
     const reachedStatuses = new Set();
     const reachedEffects = new Set();
     const reportedUndeclared = new Set();
+    const reportedBadShape = new Set();
+    const reportedPayloadErr = new Set();
+    const reportedDegradedErr = new Set();
     const reportedCrashes = new Set();
     const eventTrace = new Map();
     const events = domainOf(doc.in, recordTruncate);
@@ -353,6 +361,7 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
         get(target, prop, receiver) {
           if (typeof prop === "string" && declaredDeps.has(prop)) {
             traceEntry.depsUsed.add(prop);
+            allDepsUsed.add(prop);
           }
           return Reflect.get(target, prop, receiver);
         },
@@ -378,12 +387,29 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
         traceEntry.statuses.add(res.state.status);
       }
       for (const ef of res.effects ?? []) {
-        const efName = typeof ef === "string" ? ef : ef?.type;
+        if (!ef || typeof ef !== "object" || Array.isArray(ef) || typeof ef.type !== "string") {
+          const msg = `${unit}: effect must be a { type, payload } object (got ${JSON.stringify(ef)})`;
+          if (!reportedBadShape.has(msg)) {
+            reportedBadShape.add(msg);
+            invalidEffectShapes.push(msg);
+          }
+          continue;
+        }
+        const efName = ef.type;
         reachedEffects.add(efName);
-        if (typeof efName === "string") traceEntry.effects.add(efName);
+        traceEntry.effects.add(efName);
         if (!allowedEffects.has(efName) && !reportedUndeclared.has(efName)) {
           reportedUndeclared.add(efName);
           undeclaredEffects.push(`${unit} ${JSON.stringify(efName)}`);
+        } else if (doc.effectSchemas?.[efName]) {
+          try {
+            assertSchema(doc.effectSchemas[efName], ef.payload, `${unit}.effects.${efName}.payload`);
+          } catch (e) {
+            if (!reportedPayloadErr.has(e.message)) {
+              reportedPayloadErr.add(e.message);
+              payloadErrors.push(e.message);
+            }
+          }
         }
       }
       return res.state;
@@ -440,6 +466,33 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
     for (const ef of doc.effects ?? []) {
       if (!reachedEffects.has(ef)) unreachableEffects.push(`${unit} "${ef}"`);
     }
+    // Zero-cost unread-dep check reusing allDepsUsed recorded by the existing Proxy.
+    for (const dep of doc.deps ?? []) {
+      if (!allDepsUsed.has(dep)) unreadDeps.push(`${unit} "${dep}"`);
+    }
+    // Differential degradation check when degradedWhenAbsent is declared.
+    if (doc.degradedWhenAbsent && typeof doc.degradedWhenAbsent === "object") {
+      const baseAvail = Object.fromEntries((doc.deps ?? []).map((d) => [d, true]));
+      for (const [depId, expectedStatus] of Object.entries(doc.degradedWhenAbsent)) {
+        if (!declaredDeps.has(depId)) continue;
+        const absentAvail = { ...baseAvail, [depId]: false };
+        let sawDegraded = false;
+        for (const ev of events) {
+          const presentState = runTransition({}, ev, baseAvail);
+          const absentState = runTransition({}, ev, absentAvail);
+          if (presentState && absentState && absentState.status === expectedStatus) {
+            sawDegraded = true;
+          }
+        }
+        if (!sawDegraded) {
+          const msg = `${unit}: absent dep "${depId}" never produced declared degraded status "${expectedStatus}"`;
+          if (!reportedDegradedErr.has(msg)) {
+            reportedDegradedErr.add(msg);
+            degradationErrors.push(msg);
+          }
+        }
+      }
+    }
 
     const clusters = findSplitClusters(eventTrace);
     if (clusters.length > 1) {
@@ -456,13 +509,32 @@ export async function exploreAll(root = process.cwd(), { quiet = false } = {}) {
     if (!quiet) console.log(`Explored ${unit}: ${runs} combinations checked.`);
   }
 
-  return { crashes, unreachableStatuses, unreachableEffects, undeclaredEffects, splitCandidates, truncations };
+  return {
+    crashes,
+    unreachableStatuses,
+    unreachableEffects,
+    undeclaredEffects,
+    invalidEffectShapes,
+    payloadErrors,
+    unreadDeps,
+    degradationErrors,
+    splitCandidates,
+    truncations,
+  };
 }
 
 if (isMainModule(import.meta.url, process.argv[1])) {
-  const { crashes, unreachableStatuses, unreachableEffects, undeclaredEffects, splitCandidates, truncations } = await exploreAll();
+  const {
+    crashes, unreachableStatuses, unreachableEffects, undeclaredEffects,
+    invalidEffectShapes, payloadErrors, unreadDeps, degradationErrors,
+    splitCandidates, truncations,
+  } = await exploreAll();
   const issues = [
     ...crashes,
+    ...invalidEffectShapes,
+    ...payloadErrors,
+    ...degradationErrors,
+    ...(unreadDeps.length ? [`Unread deps: ${unreadDeps.join(", ")}`] : []),
     ...(undeclaredEffects.length ? [`Undeclared effects: ${undeclaredEffects.join(", ")}`] : []),
     ...(unreachableEffects.length ? [`Unreachable effects: ${unreachableEffects.join(", ")}`] : []),
     ...(unreachableStatuses.length ? [`Unreachable out.status: ${unreachableStatuses.join(", ")}`] : []),

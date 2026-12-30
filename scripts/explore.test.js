@@ -28,10 +28,15 @@ test("reports non-blocking advisories when deps and effects exceed caps", async 
   };
 
   const coreSource = `
-export function step() {
+export function step(_prev, _event, context) {
+  void context.available.d1;
+  void context.available.d2;
+  void context.available.d3;
+  void context.available.d4;
+  void context.available.d5;
   return {
     state: { status: "ok" },
-    effects: ["e1", "e2", "e3", "e4", "e5", "e6", "e7"].map((type) => ({ type })),
+    effects: ["e1", "e2", "e3", "e4", "e5", "e6", "e7"].map((type) => ({ type, payload: {} })),
   };
 }
 `;

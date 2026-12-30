@@ -1,0 +1,7 @@
+{
+  "description": "Single-gate agent verification hooks matching CI and .githooks/pre-commit",
+  "hooks": {
+    "postEdit": "npm run check:ci",
+    "preCommit": "npm run build && npm run check:ci && npm test"
+  }
+}

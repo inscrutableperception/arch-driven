@@ -16,7 +16,7 @@ export function isSqliteAvailable() {
   }
 }
 
-export function loadSqliteModule() {
+function loadSqliteModule() {
   const mod = process.getBuiltinModule?.("node:sqlite");
   if (!mod?.DatabaseSync) {
     throw new Error(

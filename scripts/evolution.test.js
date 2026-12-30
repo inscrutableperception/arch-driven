@@ -53,11 +53,11 @@ test("reports non-blocking advisories when shell files exceed line or branch cap
 
   const dir = makeRepo(t, {
     "shell/server.js": [
-      `import { assertSchema } from "../kernel/validate.js";`,
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
       `import { UNITS } from "./wiring.gen.js";`,
       `import { append_event } from "./effects.js";`,
       `import { step as catalogStep } from "../cells/catalog/core.js";`,
-      `void assertSchema; void UNITS; void append_event; void catalogStep;`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema; void UNITS; void append_event; void catalogStep;`,
       fillerLines,
       branchLines,
       "",
@@ -101,6 +101,18 @@ test("auto-bumps contract version on schema change and enforces kernel/upcast.js
   fs.writeFileSync(
     path.join(dir, "kernel", "upcast.js"),
     `export function upcast(_unitId, _fromVersion, event) { return { body: "", ...event }; }\n`,
+  );
+  fs.writeFileSync(
+    path.join(dir, "shell", "server.js"),
+    [
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
+      `import { upcast } from "../kernel/upcast.js";`,
+      `import { UNITS } from "./wiring.gen.js";`,
+      `import { append_event } from "./effects.js";`,
+      `import { step as catalogStep } from "../cells/catalog/core.js";`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema; void upcast; void UNITS; void append_event; void catalogStep;`,
+      "",
+    ].join("\n"),
   );
   const fixed = await runCheck(dir);
   assert.equal(fixed.ok, true, fixed.errors.join("\n"));

@@ -63,3 +63,17 @@ If the maintaining team or runtime stops:
 3. Hand over the bundle containing `FORMAT.md`, `schemas/`, `archive-index.json`,
    and `segments/`. Any engineer can validate integrity with `sha256sum` and
    write a new reader from `FORMAT.md` without access to the original host.
+
+## Storage Backend Promotion Trigger (`ndjson` -> `node:sqlite`)
+
+`ndjson` remains the default durable backend (`STORAGE_BACKEND=ndjson`) because
+Node currently emits `ExperimentalWarning` for built-in `node:sqlite`. Promote
+`node:sqlite` to the default **only** after:
+
+1. Built-in `node:sqlite` drops its `ExperimentalWarning` in an active Node LTS
+   release supported by this repository's `engines.node` range.
+2. All NDJSON ↔ SQLite ↔ OAIS bundle round-trip tests pass with identical
+   `headHash` values and zero deprecation warnings.
+3. A documented backup/restore drill verifies single-file `archive.sqlite`
+   portability across target host OS/Node versions.
+

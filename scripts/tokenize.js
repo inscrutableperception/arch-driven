@@ -620,3 +620,86 @@ export function countCodeLines(src) {
   for (const t of tokens) lines.add(t.line);
   return lines.size;
 }
+
+export function extractExports(src) {
+  const tokens = tokenize(src);
+  const names = new Set();
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind !== "keyword" || t.value !== "export") continue;
+    const next = tokens[i + 1];
+    if (!next) continue;
+    if (next.kind === "keyword" && next.value === "async" && tokens[i + 2]?.value === "function" && tokens[i + 3]?.kind === "ident") {
+      names.add(tokens[i + 3].value);
+    } else if (next.kind === "keyword" && (next.value === "function" || next.value === "class") && tokens[i + 2]?.kind === "ident") {
+      names.add(tokens[i + 2].value);
+    } else if (next.kind === "keyword" && ["const", "let", "var"].includes(next.value) && tokens[i + 2]?.kind === "ident") {
+      names.add(tokens[i + 2].value);
+    } else if (next.kind === "punct" && next.value === "{") {
+      let j = i + 2;
+      while (j < tokens.length && tokens[j].value !== "}") {
+        if (tokens[j].kind === "ident") {
+          if (tokens[j + 1]?.value === "as" && tokens[j + 2]?.kind === "ident") {
+            names.add(tokens[j + 2].value);
+            j += 3;
+          } else {
+            names.add(tokens[j].value);
+            j++;
+          }
+        } else {
+          j++;
+        }
+      }
+    }
+  }
+  return names;
+}
+
+const ASSIGN_OPS = new Set(["=", "+=", "-=", "*=", "/=", "??=", "||=", "&&="]);
+const MONKEYPATCH_ROOTS = new Set(["globalThis", "Date", "Math", "fetch", "global"]);
+
+export function findTestMocks(src) {
+  const tokens = tokenize(src);
+  const hits = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const next = tokens[i + 1];
+    const prop = tokens[i + 2];
+
+    if (t.kind === "ident" && t.value === "t" && next?.value === "." && prop?.value === "mock") {
+      hits.push({ label: "t.mock", line: t.line });
+      continue;
+    }
+    if (t.kind === "ident" && t.value === "mock" && next?.value === "." &&
+        ["fn", "method", "module", "timers", "getter", "property"].includes(prop?.value)) {
+      hits.push({ label: `mock.${prop.value}`, line: t.line });
+      continue;
+    }
+    if (t.kind === "ident" && ["sinon", "jest", "vi"].includes(t.value) && next?.value === "." &&
+        ["fn", "spy", "stub", "mock", "spyOn"].includes(prop?.value)) {
+      hits.push({ label: `${t.value}.${prop.value}`, line: t.line });
+      continue;
+    }
+    if (t.kind === "ident" && t.value === "Object" && next?.value === "." && prop?.value === "defineProperty" &&
+        tokens[i + 3]?.value === "(" && MONKEYPATCH_ROOTS.has(tokens[i + 4]?.value)) {
+      hits.push({ label: `Object.defineProperty(${tokens[i + 4].value}, ...)`, line: t.line });
+      continue;
+    }
+    // Direct assignment to globalThis.foo = ..., Date.now = ..., Math.random = ..., fetch = ...
+    if (t.kind === "ident" && MONKEYPATCH_ROOTS.has(t.value)) {
+      if (next?.value === "." && prop?.kind === "ident" && ASSIGN_OPS.has(tokens[i + 3]?.value)) {
+        hits.push({ label: `${t.value}.${prop.value} assignment`, line: t.line });
+      } else if (t.value === "fetch" && ASSIGN_OPS.has(next?.value)) {
+        hits.push({ label: "fetch assignment", line: t.line });
+      }
+    }
+    // Direct mutation of process.env.X = ... inside tests
+    if (t.kind === "ident" && t.value === "process" && next?.value === "." && prop?.value === "env" &&
+        tokens[i + 3]?.value === "." && tokens[i + 4]?.kind === "ident" && ASSIGN_OPS.has(tokens[i + 5]?.value)) {
+      hits.push({ label: `process.env.${tokens[i + 4].value} assignment`, line: t.line });
+    }
+  }
+  return hits;
+}
+

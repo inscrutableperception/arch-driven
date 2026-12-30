@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { analyzePureTokens, tokenize } from "../tokenize.js";
+import { analyzePureTokens, findTestMocks, tokenize } from "../tokenize.js";
 
 // Explicitly denied globals: overrides even bare node:vm realm intrinsics.
 export const DENY_GLOBALS = new Set([
@@ -93,66 +93,60 @@ export function runGate1(ctx) {
     const tokens = tokenize(src);
     const { imports, freeGlobals, memberAccesses } = analyzePureTokens(tokens);
     const reported = new Set();
-    const failOnce = (msg) => {
+    const failOnce = (msg, code) => {
       if (reported.has(msg)) return;
       reported.add(msg);
-      fail(1, msg);
+      fail(1, msg, code);
     };
 
-    // Flag computed dynamic import(expr)
     for (const dyn of imports.dynamicComputed) {
-      failOnce(`${rel(file)}: forbidden "dynamic import" (line ${dyn.line})`);
+      failOnce(`${rel(file)}: forbidden "dynamic import" (line ${dyn.line})`, "G1_IMPORT_BOUNDARY");
     }
 
-    // Check static + literal dynamic imports
     const allSpecs = [...imports.staticSpecs, ...imports.dynamicSpecs];
     for (const { spec } of allSpecs) {
       if (isPkg(spec)) {
-        failOnce(`${rel(file)}: package "${spec}" forbidden in pure code`);
+        failOnce(`${rel(file)}: package "${spec}" forbidden in pure code`, "G1_IMPORT_BOUNDARY");
       } else if (spec.startsWith("node:")) {
         if (!(kind === "kernel" && spec === "node:crypto")) {
-          failOnce(`${rel(file)}: built-in "${spec}" forbidden in ${kind}`);
+          failOnce(`${rel(file)}: built-in "${spec}" forbidden in ${kind}`, "G1_IMPORT_BOUNDARY");
         }
       } else {
         const target = rel(trackLocal(file, spec));
         const cellDir = rel(path.dirname(file));
         if (kind === "kernel" && !target.startsWith("kernel/")) {
-          failOnce(`${rel(file)}: kernel cannot import "${spec}"`);
+          failOnce(`${rel(file)}: kernel cannot import "${spec}"`, "G1_IMPORT_BOUNDARY");
         }
         if (
           kind === "cell" &&
           (!target.startsWith(`${cellDir}/`) || !target.endsWith("/contract.json"))
         ) {
-          failOnce(`${rel(file)}: cell core may import only local contract.json`);
+          failOnce(`${rel(file)}: cell core may import only local contract.json`, "G1_IMPORT_BOUNDARY");
         }
       }
     }
 
-    // Strict allowlist for node:crypto imports in kernel/ (createHash only; blocks namespace/default aliases).
     const cryptoNamespaces = new Set();
     for (const binding of imports.importBindings) {
-      if (binding.spec !== "node:crypto") continue;
-      if (kind !== "kernel") continue;
+      if (binding.spec !== "node:crypto" || kind !== "kernel") continue;
       if (binding.kind !== "named" || !KERNEL_CRYPTO_ALLOWLIST.has(binding.imported)) {
-        failOnce(`${rel(file)}: forbidden "non-deterministic crypto" import "${binding.imported}" (kernel allows createHash only)`);
+        failOnce(`${rel(file)}: forbidden "non-deterministic crypto" import "${binding.imported}" (kernel allows createHash only)`, "G1_FORBIDDEN_GLOBAL");
       }
       if (binding.kind === "namespace" || binding.kind === "default") {
         cryptoNamespaces.add(binding.local);
       }
     }
 
-    // Block forbidden member/bracket accesses (Math.random, Math["random"], process["env"], crypto namespace alias, etc.)
     for (const acc of memberAccesses) {
       const hit = FORBIDDEN_MEMBER_ACCESS.find((rule) => rule.object === acc.object && rule.prop === acc.prop);
       if (hit) {
-        failOnce(`${rel(file)}: forbidden "${hit.label}"`);
+        failOnce(`${rel(file)}: forbidden "${hit.label}"`, "G1_FORBIDDEN_GLOBAL");
       }
       if (cryptoNamespaces.has(acc.object) && !KERNEL_CRYPTO_ALLOWLIST.has(acc.prop)) {
-        failOnce(`${rel(file)}: forbidden "non-deterministic crypto" (${acc.object}.${acc.prop})`);
+        failOnce(`${rel(file)}: forbidden "non-deterministic crypto" (${acc.object}.${acc.prop})`, "G1_FORBIDDEN_GLOBAL");
       }
     }
 
-    // 3-tier global identifier check on free globals.
     const DENY_LABELS = {
       process: "process global",
       setTimeout: "timer",
@@ -163,12 +157,12 @@ export function runGate1(ctx) {
     for (const { name } of freeGlobals) {
       const verdict = classifyGlobal(name, { extraPure, extraDeny, vmGlobals });
       if (verdict.status === "deny") {
-        failOnce(`${rel(file)}: forbidden "${DENY_LABELS[name] ?? name}"`);
+        failOnce(`${rel(file)}: forbidden "${DENY_LABELS[name] ?? name}"`, "G1_FORBIDDEN_GLOBAL");
       } else if (verdict.status === "vm-advisory") {
         const msg = `Auto-allowed VM intrinsic (read-only): ${rel(file)} uses "${name}" (not yet in pre-seeded pureGlobals; package.json untouched)`;
         if (!vmAdvisories.includes(msg)) vmAdvisories.push(msg);
       } else if (verdict.status === "unknown") {
-        failOnce(`${rel(file)}: unknown global "${name}"`);
+        failOnce(`${rel(file)}: unknown global "${name}"`, "G1_UNKNOWN_GLOBAL");
       }
     }
   }
@@ -176,9 +170,11 @@ export function runGate1(ctx) {
   for (const f of walkJs(path.join(root, "kernel"))) {
     if (!f.endsWith(".test.js")) checkPure(f, "kernel");
   }
+  // Scan ALL .js/.mjs files inside every cells/<name>/ directory (not just core.js).
   for (const name of cells) {
-    const core = path.join(cellsDir, name, "core.js");
-    if (fs.existsSync(core)) checkPure(core, "cell");
+    for (const f of walkJs(path.join(cellsDir, name))) {
+      if (!f.endsWith(".test.js")) checkPure(f, "cell");
+    }
   }
   for (const f of walkJs(path.join(root, "shell", "adapters"))) {
     const pkgs = new Set();
@@ -187,9 +183,9 @@ export function runGate1(ctx) {
       trackLocal(f, spec);
       if (isPkg(spec)) pkgs.add(pkgName(spec));
     }
-    if (pkgs.size > 1) fail(1, `${rel(f)}: max 1 third-party package per adapter`);
+    if (pkgs.size > 1) fail(1, `${rel(f)}: max 1 third-party package per adapter`, "G1_ADAPTER_LIMIT");
     for (const p of pkgs) {
-      if (!allowlist.has(p)) fail(1, `${rel(f)}: "${p}" not in charter.shellAllowlist`);
+      if (!allowlist.has(p)) fail(1, `${rel(f)}: "${p}" not in charter.shellAllowlist`, "G1_ADAPTER_LIMIT");
     }
   }
   for (const f of walkJs(path.join(root, "shell"))) {
@@ -197,7 +193,18 @@ export function runGate1(ctx) {
     const { imports } = analyzePureTokens(tokenize(fs.readFileSync(f, "utf8")));
     for (const { spec } of [...imports.staticSpecs, ...imports.dynamicSpecs]) {
       trackLocal(f, spec);
-      if (isPkg(spec)) fail(1, `${rel(f)}: import "${spec}" via shell/adapters/`);
+      if (isPkg(spec)) fail(1, `${rel(f)}: import "${spec}" via shell/adapters/`, "G1_IMPORT_BOUNDARY");
+    }
+  }
+
+  // Enforce CHARTER.md "no mocks, stubs, or monkeypatching" rule across all *.test.js files.
+  for (const sub of ["scripts", "kernel", "shell", "cells"]) {
+    for (const f of walkJs(path.join(root, sub))) {
+      if (!f.endsWith(".test.js")) continue;
+      const src = fs.readFileSync(f, "utf8");
+      for (const hit of findTestMocks(src)) {
+        fail(1, `${rel(f)}: forbidden test mock/monkeypatch "${hit.label}" (line ${hit.line})`, "G1_TEST_MOCK");
+      }
     }
   }
 }

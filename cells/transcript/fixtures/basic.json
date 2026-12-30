@@ -4,6 +4,6 @@
   "context": { "available": {} },
   "expect": {
     "state": { "status": "ok" },
-    "effects": ["sign_transcript"]
+    "effects": [{ "type": "sign_transcript", "payload": {} }]
   }
 }

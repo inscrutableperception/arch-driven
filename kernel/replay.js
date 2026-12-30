@@ -10,7 +10,7 @@ export function sha256Hex(value) {
   return createHash("sha256").update(canonicalJson(value)).digest("hex");
 }
 
-export function stripPresentationMetadata(contract) {
+function stripPresentationMetadata(contract) {
   return {
     id: contract.id,
     version: contract.version,
@@ -98,7 +98,7 @@ export function createEnvelope({
   };
 }
 
-export function verifyEnvelope(envelope, expectedSeq, expectedPrevHash) {
+function verifyEnvelope(envelope, expectedSeq, expectedPrevHash) {
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
     return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: envelope must be a plain object` };
   }

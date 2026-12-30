@@ -1,4 +1,5 @@
-// Shell dispatch, async safe fixture capture, and symlink-safe entrypoint helper.
+// Shell dispatch, live boolean sibling availability, typed effect validation,
+// unified effect handler metadata, async safe fixture capture, and symlink-safe entrypoint helper.
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +10,7 @@ import { UNITS, ALL_EFFECTS } from "./wiring.gen.js";
 import * as effects from "./effects.js";
 import { env } from "./env.js";
 
-export const ALLOWED_EFFECTS = new Set(ALL_EFFECTS);
+const ALLOWED_EFFECTS = new Set(ALL_EFFECTS);
 
 export function isMainModule(metaUrl, argv1) {
   if (!argv1) return false;
@@ -20,8 +21,20 @@ export function isMainModule(metaUrl, argv1) {
   }
 }
 
+export function buildAvailableMap(unitId, overrides = {}, units = UNITS) {
+  const unit = Object.hasOwn(units, unitId) ? units[unitId] : null;
+  const map = {};
+  for (const dep of unit?.deps ?? []) {
+    map[dep] = Object.hasOwn(overrides, dep) ? Boolean(overrides[dep]) : Object.hasOwn(units, dep);
+  }
+  for (const [key, val] of Object.entries(overrides)) {
+    map[key] = Boolean(val);
+  }
+  return Object.freeze(map);
+}
+
 let captureSeq = 0;
-export async function maybeCapture(unitId, state, event, context, expect, captureDir = env.captureDir) {
+async function maybeCapture(unitId, state, event, context, expect, captureDir = env.captureDir) {
   if (!env.captureFixtures) return;
   const slug = String(event?.type ?? "event").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48);
   const dir = path.join(captureDir, unitId);
@@ -30,6 +43,7 @@ export async function maybeCapture(unitId, state, event, context, expect, captur
   await fs.promises.writeFile(path.join(dir, name), `${JSON.stringify({ state, event, context, expect }, null, 2)}\n`);
 }
 
+let directSeq = 0;
 export async function runDispatch(
   unitId,
   event,
@@ -44,22 +58,30 @@ export async function runDispatch(
 ) {
   if (!Object.hasOwn(UNITS, unitId)) throw new Error(`Unknown unit: ${unitId}`);
   const unit = UNITS[unitId];
+  const resolvedAvailable = buildAvailableMap(unitId, available, UNITS);
   const frozenEvent = deepFreeze(structuredClone(event));
   const frozenState = deepFreeze(structuredClone(prevState));
-  const frozenContext = deepFreeze({ available: structuredClone(available) });
+  const frozenContext = deepFreeze({ available: resolvedAvailable });
 
   assertSchema(unit.in, frozenEvent, `${unitId}.in`);
   const res = unit.step(frozenState, frozenEvent, frozenContext);
   assertSchema(unit.out, res.state, `${unitId}.out`);
-  await maybeCapture(unitId, prevState, event, { available }, res, captureDir);
+  await maybeCapture(unitId, prevState, event, { available: resolvedAvailable }, res, captureDir);
 
   const unitEffects = new Set(unit.effects);
   const emitted = res.effects ?? [];
   for (const ef of emitted) {
-    const name = typeof ef === "string" ? ef : ef.type;
+    if (!ef || typeof ef !== "object" || Array.isArray(ef) || typeof ef.type !== "string") {
+      throw new Error(`Cell "${unitId}" emitted invalid effect shape; expected { type, payload }`);
+    }
+    const name = ef.type;
     if (!unitEffects.has(name)) throw new Error(`Cell "${unitId}" emitted undeclared effect: ${name}`);
     if (!ALLOWED_EFFECTS.has(name) || !Object.hasOwn(effects, name)) {
       throw new Error(`Missing or undeclared effect handler: ${name}`);
+    }
+    const payloadSchema = unit.effectSchemas?.[name];
+    if (payloadSchema) {
+      assertSchema(payloadSchema, ef.payload, `${unitId}.effects.${name}.payload`);
     }
   }
 
@@ -83,8 +105,17 @@ export async function runDispatch(
     return { state: res.state, envelope: saved.envelope, outbox: outboxResult };
   }
 
-  for (const ef of emitted) {
-    await effects[typeof ef === "string" ? ef : ef.type](ef);
+  // Unified handler signature parity when store === null (same meta shape as drainOutbox).
+  const seq = ++directSeq;
+  for (let idx = 0; idx < emitted.length; idx++) {
+    const ef = emitted[idx];
+    const meta = {
+      idempotencyKey: `direct:${unitId}:${seq}:${idx}:${ef.type}`,
+      seq,
+      unitId,
+      attempt: 1,
+    };
+    await effects[ef.type](ef.payload, meta);
   }
   return res.state;
 }

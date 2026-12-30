@@ -16,6 +16,7 @@ test("repository baseline passes single gate cleanly with zero errors and zero a
 
 test("stress 1: breaking schema evolution v1 -> v2 -> v3 preserves old NDJSON history via chained upcast", async (t) => {
   const dir = makeRepo(t, {
+    ".gitignore": "data/\n",
     ...baseCell("comments", {
       contract: {
         in: {
@@ -165,6 +166,19 @@ test("stress 1: breaking schema evolution v1 -> v2 -> v3 preserves old NDJSON hi
       "",
     ].join("\n"),
   );
+  fs.writeFileSync(
+    path.join(dir, "shell/server.js"),
+    [
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
+      `import { upcast, upcastTo } from "../kernel/upcast.js";`,
+      `import { UNITS } from "./wiring.gen.js";`,
+      `import { append_event } from "./effects.js";`,
+      `import { step as catalogStep } from "../cells/catalog/core.js";`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema;`,
+      `void upcast; void upcastTo; void UNITS; void append_event; void catalogStep;`,
+      "",
+    ].join("\n"),
+  );
   generateAll(dir);
 
   const passedV3 = await runCheck(dir);
@@ -225,16 +239,19 @@ test("stress 2: deleting a sibling cell preserves degraded operation and catches
     }),
     "shell/effects.js": `\n`,
     "shell/server.js": [
-      `import { assertSchema } from "../kernel/validate.js";`,
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
       `import { UNITS } from "./wiring.gen.js";`,
+      `import "./effects.js";`,
       `import { step as catalogStep } from "../cells/catalog/core.js";`,
       `import { step as transcriptStep } from "../cells/transcript/core.js";`,
-      `void assertSchema; void UNITS; void catalogStep; void transcriptStep;`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema;`,
+      `void UNITS; void catalogStep; void transcriptStep;`,
       "",
     ].join("\n"),
   });
 
-  assert.equal((await runCheck(dir)).ok, true);
+  const initial = await runCheck(dir);
+  assert.equal(initial.ok, true, initial.errors.join("\n"));
 
   // Delete sibling cell directly while hard import remains in shell/server.js.
   fs.rmSync(path.join(dir, "cells/transcript"), { recursive: true, force: true });
@@ -246,10 +263,12 @@ test("stress 2: deleting a sibling cell preserves degraded operation and catches
   fs.writeFileSync(
     path.join(dir, "shell/server.js"),
     [
-      `import { assertSchema } from "../kernel/validate.js";`,
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
       `import { UNITS } from "./wiring.gen.js";`,
+      `import "./effects.js";`,
       `import { step as catalogStep } from "../cells/catalog/core.js";`,
-      `void assertSchema; void UNITS; void catalogStep;`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema;`,
+      `void UNITS; void catalogStep;`,
       "",
     ].join("\n"),
   );
@@ -274,7 +293,7 @@ test("stress 3: reversing an effect and splitting a mixed cell leaves zero dead 
       },
       core: [
         `export function step(_state, event) {`,
-        `  if (event.type === "a") return { state: { status: "a_ok" }, effects: ["send_mail"] };`,
+        `  if (event.type === "a") return { state: { status: "a_ok" }, effects: [{ type: "send_mail", payload: {} }] };`,
         `  return { state: { status: "b_ok" }, effects: [] };`,
         `}`,
         "",

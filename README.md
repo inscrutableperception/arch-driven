@@ -29,10 +29,11 @@ Designed for a pragmatic **10–20 year low-churn service**: eliminating npm dep
 
 ## Daily Workflow
 
-### 1. Enable the pre-commit hook (once per clone)
+### 1. Verify onboarding & enable hooks (once per clone)
 
 ```bash
 git config core.hooksPath .githooks
+npm run doctor   # verifies Node >= 22, hooksPath, .agents/hooks.json, and check:ci
 ```
 
 ### 2. Scaffold and generate wiring
@@ -40,19 +41,21 @@ git config core.hooksPath .githooks
 ```bash
 npm run new-cell -- <name> [--dry-run]
 npm run gen:dry   # preview version bumps and writes without touching disk
-npm run gen       # apply bumps and regenerate shell/wiring.gen.js
+npm run gen       # apply bumps and regenerate shell/wiring.gen.js (UNITS, ALL_EFFECTS, NAV, ROUTES)
 ```
 
 ### 3. Run the single architectural gate
 
 ```bash
-npm run check     # colored report + interactive guide (scripts/guide.js) on TTY
-npm run check:ci  # non-interactive mode used in CI and pre-commit hooks
+npm run check      # colored report + interactive guide (scripts/guide.js) on TTY
+npm run check:ci   # non-interactive mode used in CI, .githooks/pre-commit, and .agents/hooks.json
+npm run check:json # structured diagnostic output with fix recipes for agents/tools
+npm run check:fix  # deterministic safe fixes only (wiring, env examples, waivers, contract dedupe/unread deps)
 ```
 
-- **Purity (Gate 1):** Uses a zero-dependency ECMAScript-aware tokenizer (`scripts/tokenize.js`) and a 3-tier global classifier: explicit deny (`Date`, `Math.random`, `eval`, `Function`, `globalThis`, `Intl`, host globals) → pre-seeded pure JS (`charter.pureGlobals`) → **read-only** bare `node:vm` realm auto-allow with advisory (never auto-edits `package.json`) → unknown global blocks with a 1-key `[p]`/`[b]`/`[w]` prompt in `scripts/guide.js` backed by pure helpers in `scripts/guide-core.js`.
-- **Contracts & Exploration (Gate 2):** Validates schemas (including `oneOf`/`anyOf` sibling keywords, schema-valued `additionalProperties`, and safe regex patterns), scans fixture keys **and** string values for PII/secrets, deep-freezes inputs (`state`, `event`, `context`), enforces upcasts for `version > 1`, and runs multi-pass exploration with typed domains, pairwise dep combinations past 4 deps, truncation advisories, baseline-status cluster filtering, canonical state dedup, and replay/reversal sequences.
-- **Codegen & Shell Wiring (Gates 3–4):** Confirms `shell/wiring.gen.js` is in sync, validates effect exports via tokenization, enforces single-registry `process.env` reads via `shell/env.js` (including `process["env"]`), and flags dangling refs and unused files.
+- **Boundaries & Test Purity (Gate 1):** Scans all `.js`/`.mjs` files inside `kernel/` and `cells/<name>/` with a 3-tier global classifier (`deny` → `pureGlobals` → read-only bare `node:vm` advisory → block unknown), strict `createHash`-only `node:crypto`, 1-package `shell/adapters/` (using shared `assertAdapterContract` suites), and a tokenizer-enforced ban on mocks/stubs/monkeypatching in `*.test.js`.
+- **Contracts, Typed Effects & Exploration (Gate 2):** Requires `{ type, payload }` effects validated against optional `effectSchemas`, boolean `context.available.<dep>` (`true`/`false`), absent-dep fixture sweeps + `degradedWhenAbsent` checks, saved-fixture coverage of declared effects/deps, unread-dep detection via the exploration proxy, PII scans, and deep-frozen input immutability.
+- **Codegen, Config Sync & Hygiene (Gates 3–5):** Keeps `shell/wiring.gen.js` (`UNITS`, `ALL_EFFECTS`, `NAV`, `ROUTES`), `.env.example`, and `deploy/env.example` in sync; blocks cell, shell, and unlisted repo-root orphans, unused/incomplete fixtures, and unused `kernel/`/`shell/` exports; promotes aged advisories (`> 30` days since `since`) to blocking errors; and tracks harness script size. An independent sentinel (`scripts/sentinel.test.js`) reports the `CHARTER.md` rationale if any core guardrail is deleted.
 
 ### 4. Run syntax check and tests
 

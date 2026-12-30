@@ -353,6 +353,16 @@ test("env registry stays <= 7 deployment vars, derives captureDir, defaults sing
       `export const env = {};`,
       "",
     ].join("\n"),
+    "shell/server.js": [
+      `import { assertSchema, canonicalJson, checkSafePattern, deepFreeze, validateSchema } from "../kernel/validate.js";`,
+      `import { UNITS } from "./wiring.gen.js";`,
+      `import { append_event } from "./effects.js";`,
+      `import { ENV_KEYS, env } from "./env.js";`,
+      `import { step as catalogStep } from "../cells/catalog/core.js";`,
+      `void assertSchema; void canonicalJson; void checkSafePattern; void deepFreeze; void validateSchema;`,
+      `void UNITS; void append_event; void ENV_KEYS; void env; void catalogStep;`,
+      "",
+    ].join("\n"),
   });
   const res = await runCheck(dir);
   assert.equal(res.ok, true, res.errors.join("\n"));
