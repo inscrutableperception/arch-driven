@@ -1,5 +1,16 @@
 #!/usr/bin/env sh
 set -eu
 
-node scripts/syntax.js
-node scripts/check.js --no-interactive
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1 && git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+  TMP_INDEX_DIR=$(mktemp -d)
+  trap 'rm -rf "$TMP_INDEX_DIR"' EXIT INT TERM
+  git checkout-index --all --prefix="$TMP_INDEX_DIR/"
+  (
+    cd "$TMP_INDEX_DIR"
+    node scripts/syntax.js
+    node scripts/check.js --no-interactive
+  )
+else
+  node scripts/syntax.js
+  node scripts/check.js --no-interactive
+fi

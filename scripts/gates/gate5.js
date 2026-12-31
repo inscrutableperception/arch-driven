@@ -18,6 +18,7 @@ const MAX_SHELL_MODULE_LINES = 350;
 const MAX_SHELL_MODULE_BRANCHES = 45;
 const MAX_ENV_VARS = 7;
 const MAX_HARNESS_FILE_LINES = 650;
+const MAX_WAIVER_DAYS = 180;
 const SHELL_STRICT_FILES = new Set(["shell/server.js", "shell/effects.js"]);
 const VALID_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
@@ -67,18 +68,25 @@ function diffSchemaLoosening(prevSchema, nextSchema, where, findings) {
 
   if (prevSchema.type !== undefined && nextSchema.type === undefined) {
     findings.push(`${where}: removed type constraint "${prevSchema.type}"`);
+  } else if (prevSchema.type === "integer" && nextSchema.type === "number") {
+    findings.push(`${where}: loosened type constraint from "integer" to "number"`);
   }
   if ("const" in prevSchema && (!("const" in nextSchema) || nextSchema.const !== prevSchema.const)) {
     findings.push(`${where}: changed/removed const constraint (${JSON.stringify(prevSchema.const)})`);
   }
   if (prevSchema.additionalProperties === false && nextSchema.additionalProperties !== false) {
     findings.push(`${where}: loosened additionalProperties: false`);
+  } else if (prevSchema.additionalProperties && typeof prevSchema.additionalProperties === "object" &&
+      (nextSchema.additionalProperties === true || nextSchema.additionalProperties === undefined)) {
+    findings.push(`${where}: loosened additionalProperties schema to unrestricted`);
   }
   if (prevSchema.uniqueItems === true && nextSchema.uniqueItems !== true) {
     findings.push(`${where}: removed uniqueItems: true`);
   }
   if (prevSchema.pattern !== undefined && nextSchema.pattern === undefined) {
     findings.push(`${where}: removed pattern constraint`);
+  } else if (prevSchema.pattern !== undefined && nextSchema.pattern !== prevSchema.pattern) {
+    findings.push(`${where}: changed pattern constraint (${prevSchema.pattern} → ${nextSchema.pattern})`);
   }
 
   for (const key of ["minLength", "minItems", "minimum"]) {
@@ -121,6 +129,10 @@ function diffSchemaLoosening(prevSchema, nextSchema, where, findings) {
     if (Array.isArray(prevSchema[unionKey])) {
       if (!Array.isArray(nextSchema[unionKey]) || nextSchema[unionKey].length > prevSchema[unionKey].length) {
         findings.push(`${where}: widened/removed ${unionKey} constraint`);
+      } else if (nextSchema[unionKey].length === prevSchema[unionKey].length) {
+        for (let i = 0; i < prevSchema[unionKey].length; i++) {
+          diffSchemaLoosening(prevSchema[unionKey][i], nextSchema[unionKey][i], `${where}.${unionKey}[${i}]`, findings);
+        }
       }
     }
   }
@@ -130,11 +142,17 @@ function diffSchemaLoosening(prevSchema, nextSchema, where, findings) {
     for (const [propKey, prevSub] of Object.entries(prevSchema.properties)) {
       if (Object.hasOwn(nextProps, propKey)) {
         diffSchemaLoosening(prevSub, nextProps[propKey], `${where}.properties.${propKey}`, findings);
+      } else {
+        findings.push(`${where}.properties.${propKey}: removed property definition`);
       }
     }
   }
-  if (prevSchema.items && typeof prevSchema.items === "object" && nextSchema.items && typeof nextSchema.items === "object") {
-    diffSchemaLoosening(prevSchema.items, nextSchema.items, `${where}.items`, findings);
+  if (prevSchema.items && typeof prevSchema.items === "object") {
+    if (!nextSchema.items || typeof nextSchema.items !== "object") {
+      findings.push(`${where}.items: removed items schema`);
+    } else {
+      diffSchemaLoosening(prevSchema.items, nextSchema.items, `${where}.items`, findings);
+    }
   }
 }
 
@@ -160,9 +178,11 @@ export function detectContractLoosening(prevDoc, nextDoc, label = nextDoc?.id ??
 
   if (prevDoc.degradedWhenAbsent && typeof prevDoc.degradedWhenAbsent === "object") {
     const nextDeg = nextDoc.degradedWhenAbsent && typeof nextDoc.degradedWhenAbsent === "object" ? nextDoc.degradedWhenAbsent : {};
-    for (const depId of Object.keys(prevDoc.degradedWhenAbsent)) {
+    for (const [depId, prevStatus] of Object.entries(prevDoc.degradedWhenAbsent)) {
       if (!Object.hasOwn(nextDeg, depId)) {
         findings.push(`${label}.degradedWhenAbsent.${depId}: dropped degradation requirement`);
+      } else if (nextDeg[depId] !== prevStatus) {
+        findings.push(`${label}.degradedWhenAbsent.${depId}: changed degradation status (${prevStatus} → ${nextDeg[depId]})`);
       }
     }
   }
@@ -255,7 +275,7 @@ export async function runGate5Evolution(ctx, today = new Date().toISOString().sl
   validateGlobalLists(charter, fail);
   validateRetiredUnits(charter, unitDirs, fail);
 
-  const prevUnits = readBaselineUnits(root);
+  const prevUnits = readBaselineUnits(root, diffBaseline);
   const upcastPath = path.join(root, "kernel", "upcast.js");
   let upcastMod = null;
   let upcastLoaded = false;
@@ -314,8 +334,28 @@ export async function runGate5Evolution(ctx, today = new Date().toISOString().sl
       const currCore = fs.existsSync(corePath) ? fs.readFileSync(corePath, "utf8") : null;
       if (headCore !== null && currCore !== null && headCore !== currCore) {
         const fxDir = path.join(unitDir, "fixtures");
+        const currFxSet = new Set(fs.existsSync(fxDir) ? fs.readdirSync(fxDir).filter((n) => n.endsWith(".json")) : []);
+        let baseFxNames = [];
+        try {
+          baseFxNames = execFileSync("git", ["ls-tree", "--name-only", diffBaseline, `cells/${doc.id}/fixtures/`], {
+            cwd: root,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          }).split(/\r?\n/).filter((p) => p.endsWith(".json")).map((p) => path.basename(p));
+        } catch {
+          baseFxNames = [];
+        }
+        for (const baseName of baseFxNames) {
+          if (!currFxSet.has(baseName)) {
+            fail(
+              5,
+              `Fixture deleted or renamed alongside core.js change at v${doc.version}: cells/${doc.id}/fixtures/${baseName} — review intentional removal`,
+              "G5_FIXTURE_SHIFT",
+            );
+          }
+        }
         if (fs.existsSync(fxDir)) {
-          for (const fxName of fs.readdirSync(fxDir).filter((n) => n.endsWith(".json")).sort()) {
+          for (const fxName of [...currFxSet].sort()) {
             const headFxRaw = gitShowAtRef(root, diffBaseline, `cells/${doc.id}/fixtures/${fxName}`);
             if (!headFxRaw) continue;
             try {
@@ -413,6 +453,10 @@ export function resolveWaivers(rawWaivers, today, fail) {
     }
     if (today > w.expires) {
       fail(2, `Expired waiver (${w.expires}): gate ${w.gate} "${w.match}" (${w.reason})`, "G2_WAIVER_INVALID");
+      return;
+    }
+    if (daysBetweenIso(today, w.expires) > MAX_WAIVER_DAYS) {
+      fail(2, `${label}: waiver expiry (${w.expires}) exceeds max window of ${MAX_WAIVER_DAYS} days`, "G2_WAIVER_INVALID");
       return;
     }
     active.push({ ...w, used: false });

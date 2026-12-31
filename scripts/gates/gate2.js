@@ -190,7 +190,10 @@ export async function runGate2(ctx) {
         fail(2, `${rel(core)}: failed to import (${e.message})`, "G2_CORE_CRASH");
       }
     }
-    const step = mod?.default ?? mod?.step ?? null;
+    const step = typeof mod?.step === "function" ? mod.step : null;
+    if (!ctx.hasGate1Error && mod && !step) {
+      fail(2, `${rel(core)}: must export named function step(state, event, context)`, "G2_MISSING_CORE");
+    }
     const fxCoveredEffects = new Set();
     const fxCoveredDeps = new Set();
 
@@ -204,8 +207,11 @@ export async function runGate2(ctx) {
         continue;
       }
 
-      if (fx.event === undefined || !fx.expect || typeof fx.expect !== "object") {
-        fail(4, `${rel(fp)}: unused/incomplete fixture (must include both "event" and "expect")`, "G4_UNUSED_FIXTURE");
+      const hasExpectAssertion =
+        fx.expect && typeof fx.expect === "object" && !Array.isArray(fx.expect) &&
+        (Object.hasOwn(fx.expect, "state") || Object.hasOwn(fx.expect, "effects"));
+      if (fx.event === undefined || !hasExpectAssertion) {
+        fail(4, `${rel(fp)}: unused/incomplete fixture (must include "event" and non-empty "expect" with "state" or "effects")`, "G4_UNUSED_FIXTURE");
       }
 
       const keyHits = findSensitiveKeys(fx);

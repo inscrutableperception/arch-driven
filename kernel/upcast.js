@@ -7,6 +7,11 @@ const UPCASTERS = Object.freeze({
         ? { type: "reset" }
         : { ...event }
     ),
+    2: (event) => {
+      const rest = { ...event };
+      delete rest.answer;
+      return rest;
+    },
   }),
 });
 

@@ -1,0 +1,9 @@
+{
+  "state": { "status": "ok", "attempts": 1, "grade": "grading", "passed": false, "lastScore": 0 },
+  "event": { "type": "record_grade", "artifactId": "quiz-1", "attempt": 1, "passed": false, "score": 0 },
+  "context": { "available": {} },
+  "expect": {
+    "state": { "status": "ok", "attempts": 1, "grade": "failed", "passed": false, "lastScore": 0 },
+    "effects": []
+  }
+}

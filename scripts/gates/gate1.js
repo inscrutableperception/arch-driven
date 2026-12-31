@@ -44,14 +44,34 @@ const FORBIDDEN_MEMBER_ACCESS = [
 ];
 
 const KERNEL_CRYPTO_ALLOWLIST = new Set(["createHash"]);
+const RESTRICTED_COMPUTED_OBJECTS = new Set([
+  "process", "globalThis", "global", "window", "Math", "performance",
+  "console", "crypto", "Date", "Buffer", "Object", "Reflect", "Proxy",
+]);
+const FORBIDDEN_PROTO_PROPS = new Set(["constructor", "__proto__", "prototype"]);
+const SHELL_ESCAPE_RE = /(?:^|\/)(?:node_modules|scripts)(?:\/|$)/;
 
 let cachedVmGlobals = null;
 export function getBareVmGlobals() {
   if (!cachedVmGlobals) {
-    const names = vm.runInNewContext("Object.getOwnPropertyNames(globalThis)");
+    // Zero-dependency sandboxed probe: null-prototype context, no codegen from strings/wasm, 50ms timeout.
+    const names = vm.runInNewContext(
+      "Object.getOwnPropertyNames(globalThis)",
+      Object.create(null),
+      { timeout: 50, contextCodeGeneration: { strings: false, wasm: false } },
+    );
     cachedVmGlobals = new Set(names);
   }
   return cachedVmGlobals;
+}
+
+export function probePureExpression(code) {
+  const sandbox = Object.create(null);
+  for (const name of PURE_GLOBALS) {
+    if (Object.hasOwn(globalThis, name)) sandbox[name] = globalThis[name];
+  }
+  const ctx = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
+  return vm.runInContext(`"use strict"; (${code})`, ctx, { timeout: 50 });
 }
 
 export function classifyGlobal(
@@ -89,9 +109,13 @@ export function runGate1(ctx) {
   const extraDeny = new Set(Array.isArray(charter.forbiddenGlobals) ? charter.forbiddenGlobals : []);
 
   function checkPure(file, kind) {
+    if (file.endsWith(".cjs")) {
+      fail(1, `${rel(file)}: CommonJS (.cjs) files forbidden in ${kind}`, "G1_IMPORT_BOUNDARY");
+      return;
+    }
     const src = fs.readFileSync(file, "utf8");
     const tokens = tokenize(src);
-    const { imports, freeGlobals, memberAccesses } = analyzePureTokens(tokens);
+    const { imports, freeGlobals, memberAccesses, computedAccesses = [] } = analyzePureTokens(tokens);
     const reported = new Set();
     const failOnce = (msg, code) => {
       if (reported.has(msg)) return;
@@ -112,7 +136,11 @@ export function runGate1(ctx) {
           failOnce(`${rel(file)}: built-in "${spec}" forbidden in ${kind}`, "G1_IMPORT_BOUNDARY");
         }
       } else {
-        const target = rel(trackLocal(file, spec));
+        if (/\.test\.(?:js|mjs)$/.test(spec)) {
+          failOnce(`${rel(file)}: non-test file cannot import test file "${spec}"`, "G1_IMPORT_BOUNDARY");
+        }
+        const resolved = trackLocal(file, spec);
+        const target = resolved ? rel(resolved) : spec;
         const cellDir = rel(path.dirname(file));
         if (kind === "kernel" && !target.startsWith("kernel/")) {
           failOnce(`${rel(file)}: kernel cannot import "${spec}"`, "G1_IMPORT_BOUNDARY");
@@ -136,14 +164,32 @@ export function runGate1(ctx) {
         cryptoNamespaces.add(binding.local);
       }
     }
+    for (const re of imports.reExportBindings ?? []) {
+      if (re.spec === "node:crypto" && kind === "kernel" && !KERNEL_CRYPTO_ALLOWLIST.has(re.imported)) {
+        failOnce(`${rel(file)}: forbidden "non-deterministic crypto" re-export "${re.imported}" (kernel allows createHash only)`, "G1_FORBIDDEN_GLOBAL");
+      }
+    }
+    for (const dyn of imports.dynamicSpecs) {
+      if (dyn.spec === "node:crypto" && kind === "kernel") {
+        failOnce(`${rel(file)}: forbidden dynamic import("node:crypto") (kernel allows static named createHash only)`, "G1_FORBIDDEN_GLOBAL");
+      }
+    }
 
     for (const acc of memberAccesses) {
       const hit = FORBIDDEN_MEMBER_ACCESS.find((rule) => rule.object === acc.object && rule.prop === acc.prop);
       if (hit) {
         failOnce(`${rel(file)}: forbidden "${hit.label}"`, "G1_FORBIDDEN_GLOBAL");
       }
+      if (FORBIDDEN_PROTO_PROPS.has(acc.prop)) {
+        failOnce(`${rel(file)}: forbidden prototype-chain access "${acc.object}.${acc.prop}"`, "G1_FORBIDDEN_GLOBAL");
+      }
       if (cryptoNamespaces.has(acc.object) && !KERNEL_CRYPTO_ALLOWLIST.has(acc.prop)) {
         failOnce(`${rel(file)}: forbidden "non-deterministic crypto" (${acc.object}.${acc.prop})`, "G1_FORBIDDEN_GLOBAL");
+      }
+    }
+    for (const comp of computedAccesses) {
+      if (RESTRICTED_COMPUTED_OBJECTS.has(comp.object) || cryptoNamespaces.has(comp.object)) {
+        failOnce(`${rel(file)}: forbidden computed member access "${comp.object}[...]" (line ${comp.line})`, "G1_FORBIDDEN_GLOBAL");
       }
     }
 
@@ -189,18 +235,35 @@ export function runGate1(ctx) {
     }
   }
   for (const f of walkJs(path.join(root, "shell"))) {
+    if (f.endsWith(".cjs")) {
+      fail(1, `${rel(f)}: CommonJS (.cjs) files forbidden in shell/`, "G1_IMPORT_BOUNDARY");
+      continue;
+    }
+    const isTest = /\.test\.(?:js|mjs)$/.test(f);
     if (rel(f).startsWith("shell/adapters/")) continue;
     const { imports } = analyzePureTokens(tokenize(fs.readFileSync(f, "utf8")));
+    for (const dyn of imports.dynamicComputed) {
+      if (!isTest) fail(1, `${rel(f)}: forbidden computed dynamic import in shell/ (line ${dyn.line})`, "G1_IMPORT_BOUNDARY");
+    }
     for (const { spec } of [...imports.staticSpecs, ...imports.dynamicSpecs]) {
-      trackLocal(f, spec);
+      const resolved = trackLocal(f, spec);
       if (isPkg(spec)) fail(1, `${rel(f)}: import "${spec}" via shell/adapters/`, "G1_IMPORT_BOUNDARY");
+      else if (spec.startsWith("node:")) continue;
+      else if (!isTest && /\.test\.(?:js|mjs)$/.test(spec)) {
+        fail(1, `${rel(f)}: non-test file cannot import test file "${spec}"`, "G1_IMPORT_BOUNDARY");
+      } else {
+        const target = resolved ? rel(resolved) : spec;
+        if (!isTest && SHELL_ESCAPE_RE.test(target)) {
+          fail(1, `${rel(f)}: forbidden import escaping into "${target}"`, "G1_IMPORT_BOUNDARY");
+        }
+      }
     }
   }
 
-  // Enforce AGENTS.md "no mocks, stubs, or monkeypatching" rule across all *.test.js files.
+  // Enforce AGENTS.md "no mocks, stubs, or monkeypatching" rule across all *.test.js / *.test.mjs files.
   for (const sub of ["scripts", "kernel", "shell", "cells"]) {
     for (const f of walkJs(path.join(root, sub))) {
-      if (!f.endsWith(".test.js")) continue;
+      if (!/\.test\.(?:js|mjs)$/.test(f)) continue;
       const src = fs.readFileSync(f, "utf8");
       for (const hit of findTestMocks(src)) {
         fail(1, `${rel(f)}: forbidden test mock/monkeypatch "${hit.label}" (line ${hit.line})`, "G1_TEST_MOCK");

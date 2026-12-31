@@ -11,6 +11,8 @@ const STORAGE_METHODS = Object.freeze([
   "readAll",
   "readPage",
   "listOutbox",
+  "claimOutbox",
+  "recoverStaleOutbox",
   "markOutbox",
   "writeSnapshot",
   "readSnapshot",
@@ -75,6 +77,8 @@ export function createStorage(opts = {}) {
 }
 
 export const DEFAULT_OUTBOX_MAX_ATTEMPTS = 1;
+export const DEFAULT_OUTBOX_LEASE_MS = 30_000;
+export const DEFAULT_OUTBOX_MAX_RECOVERIES = 1;
 
 const EFFECT_META_SCHEMA = {
   type: "object",
@@ -100,11 +104,15 @@ export async function drainOutbox(store, handlers, opts = {}) {
   const {
     allowedEffects = null,
     maxAttempts = DEFAULT_OUTBOX_MAX_ATTEMPTS,
+    leaseMs = DEFAULT_OUTBOX_LEASE_MS,
     limit = 50,
     now = () => new Date().toISOString(),
   } = opts;
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
     throw new Error(`Invalid drainOutbox maxAttempts: ${maxAttempts}`);
+  }
+  if (!Number.isInteger(leaseMs) || leaseMs < 1) {
+    throw new Error(`Invalid drainOutbox leaseMs: ${leaseMs}`);
   }
   if (!Number.isInteger(limit) || limit < 1) {
     throw new Error(`Invalid drainOutbox limit: ${limit}`);
@@ -129,36 +137,32 @@ export async function drainOutbox(store, handlers, opts = {}) {
       continue;
     }
 
-    const name = item.effectType;
+    const claimed = store.claimOutbox(item.id, { leaseMs, now: now() });
+    if (!claimed) continue;
+
+    const name = claimed.effectType;
+    let preErr = null;
     if (allowedEffects && !allowedEffects.has(name)) {
-      const updated = store.markOutbox(item.id, "failed", {
-        error: `undeclared effect: ${name}`,
-        updatedAt: now(),
-      });
-      outcomes.push(updated);
-      failed++;
-      continue;
+      preErr = `undeclared effect: ${name}`;
+    } else if (!Object.hasOwn(handlers, name) || typeof handlers[name] !== "function") {
+      preErr = `missing effect handler: ${name}`;
     }
-    if (!Object.hasOwn(handlers, name) || typeof handlers[name] !== "function") {
-      const updated = store.markOutbox(item.id, "failed", {
-        error: `missing effect handler: ${name}`,
-        updatedAt: now(),
-      });
+    if (preErr) {
+      const updated = store.markOutbox(claimed.id, "failed", { error: preErr, updatedAt: now() });
       outcomes.push(updated);
       failed++;
       continue;
     }
 
-    store.markOutbox(item.id, "running", { incrementAttempts: true, updatedAt: now() });
     try {
       const meta = assertEffectMetaShape({
-        idempotencyKey: item.idempotencyKey,
-        seq: item.seq,
-        unitId: item.unitId,
-        attempt: item.attempts + 1,
+        idempotencyKey: claimed.idempotencyKey,
+        seq: claimed.seq,
+        unitId: claimed.unitId,
+        attempt: claimed.attempts,
       });
-      const result = await handlers[name](item.payload, meta);
-      const done = store.markOutbox(item.id, "completed", {
+      const result = await handlers[name](claimed.payload, meta);
+      const done = store.markOutbox(claimed.id, "completed", {
         result: result ?? null,
         error: null,
         updatedAt: now(),
@@ -166,9 +170,8 @@ export async function drainOutbox(store, handlers, opts = {}) {
       outcomes.push(done);
       completed++;
     } catch (err) {
-      const attemptsNow = item.attempts + 1;
-      const nextStatus = attemptsNow >= maxAttempts ? "failed" : "pending";
-      const updated = store.markOutbox(item.id, nextStatus, {
+      const nextStatus = claimed.attempts >= maxAttempts ? "failed" : "pending";
+      const updated = store.markOutbox(claimed.id, nextStatus, {
         error: err instanceof Error ? err.message : String(err),
         updatedAt: now(),
       });

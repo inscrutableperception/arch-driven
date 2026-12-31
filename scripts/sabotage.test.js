@@ -174,10 +174,10 @@ test("sabotage 9: verifies buildAvailableMap boolean defaults and unified handle
   assert.deepEqual(buildAvailableMap("catalog", {}, fakeUnits), { comments: true, missing: false });
   assert.deepEqual(buildAvailableMap("catalog", { comments: 0 }, fakeUnits), { comments: false, missing: false });
 
-  // Verify live runDispatch on transcript v2 passes structured { type, payload } cleanly with store === null.
+  // Verify live runDispatch on transcript v3 passes structured { type, payload } cleanly with store === null.
   const out = await runDispatch(
     "transcript",
-    { type: "submit_attempt", artifactId: "quiz-1", answer: "a", choice: "a" },
+    { type: "submit_attempt", artifactId: "quiz-1", choice: "a" },
     { store: null },
   );
   assert.deepEqual(out, { status: "ok", attempts: 1, grade: "passed", passed: true, lastScore: 1 });

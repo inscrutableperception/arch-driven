@@ -2,15 +2,80 @@ const MAX_PATTERN_CACHE = 256;
 const MAX_PATTERN_LENGTH = 512;
 const patternCache = new Map();
 
-// Detects obvious catastrophic backtracking shapes (nested quantifiers on grouped expressions).
-const UNSAFE_QUANTIFIER_RE = /\((?:[^()\\]|\\.)*(?:[+*]|\{\d+,?\d*\})(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,?\d*\})/;
+// Detects catastrophic backtracking shapes: nested quantifiers across arbitrarily nested groups
+// (e.g. (a+)+, ((a+))+$) and quantified alternations with duplicate/overlapping branches (e.g. (a|a)+$).
+function hasQuantifierAt(pattern, index) {
+  const ch = pattern[index];
+  if (ch === "+" || ch === "*") return true;
+  if (ch !== "{") return false;
+  let j = index + 1;
+  while (j < pattern.length && /[0-9,]/.test(pattern[j])) j++;
+  return j > index + 1 && pattern[j] === "}";
+}
+
+function hasDuplicateAlternation(groupBody) {
+  if (!groupBody.includes("|")) return false;
+  const parts = [];
+  let depth = 0;
+  let inClass = false;
+  let start = 0;
+  for (let i = 0; i < groupBody.length; i++) {
+    const ch = groupBody[i];
+    if (ch === "\\") { i++; continue; }
+    if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    else if (!inClass && ch === "(") depth++;
+    else if (!inClass && ch === ")") depth = Math.max(0, depth - 1);
+    else if (!inClass && depth === 0 && ch === "|") {
+      parts.push(groupBody.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(groupBody.slice(start));
+  const seen = new Set();
+  for (const part of parts) {
+    if (part.length > 0 && seen.has(part)) return true;
+    seen.add(part);
+  }
+  return false;
+}
+
+function hasUnsafeQuantifier(pattern) {
+  const stack = [];
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "\\") { i++; continue; }
+    if (ch === "[") { inClass = true; continue; }
+    if (ch === "]") { inClass = false; continue; }
+    if (inClass) continue;
+    if (ch === "(") {
+      stack.push({ start: i + 1, hasQuant: false });
+      continue;
+    }
+    if (ch === ")" && stack.length > 0) {
+      const top = stack.pop();
+      const quantified = hasQuantifierAt(pattern, i + 1);
+      const body = pattern.slice(top.start, i);
+      if (quantified && (top.hasQuant || hasDuplicateAlternation(body))) return true;
+      if (stack.length > 0 && (top.hasQuant || quantified)) {
+        stack[stack.length - 1].hasQuant = true;
+      }
+      continue;
+    }
+    if (stack.length > 0 && hasQuantifierAt(pattern, i)) {
+      stack[stack.length - 1].hasQuant = true;
+    }
+  }
+  return false;
+}
 
 export function checkSafePattern(pattern) {
   if (typeof pattern !== "string") return { ok: false, error: "pattern must be a string" };
   if (pattern.length > MAX_PATTERN_LENGTH) {
     return { ok: false, error: `pattern exceeds max length ${MAX_PATTERN_LENGTH}` };
   }
-  if (UNSAFE_QUANTIFIER_RE.test(pattern)) {
+  if (hasUnsafeQuantifier(pattern)) {
     return { ok: false, error: `unsafe regex pattern (nested quantifiers risk ReDoS): ${pattern}` };
   }
   const cached = patternCache.get(pattern);

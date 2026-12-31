@@ -119,15 +119,16 @@ function collectUsedExports(root, walkJs) {
           accessedNs.add(acc.object);
           markUsed(hit, acc.prop);
         }
-        // Check for dynamic bracket access (`ns[expr]`), passing ns directly, or destructuring.
+        // Only mark "*" when namespace object is bracket-accessed or passed directly (NOT merely unused).
         for (let i = 0; i < tokens.length; i++) {
           const tok = tokens[i];
           if (tok.kind !== "ident" || !nsLocalToTarget.has(tok.value)) continue;
           const prev = tokens[i - 1];
           const next = tokens[i + 1];
           if (prev?.value === "as" || (prev?.kind === "keyword" && prev.value === "import")) continue;
-          if (next?.value === ".") continue;
-          if (next?.value === "[" || (prev?.value !== "void" && !accessedNs.has(tok.value))) {
+          if (next?.value === "." || next?.value === "?.") continue;
+          if (prev?.value === "void") continue;
+          if (next?.value === "[" || !accessedNs.has(tok.value)) {
             markUsed(nsLocalToTarget.get(tok.value), "*");
           }
         }
@@ -205,13 +206,39 @@ export function runGate4({ root, cellsDir, cells, units, imported, unusedFiles, 
     }
   }
 
-  // 4. Blocking shell orphan check (all files inside shell/ except server.js and wiring.gen.js).
+  // 4. Blocking shell orphan check with reachability from entrypoints (catches orphan cycles).
   const shellDir = path.join(root, "shell");
   if (fs.existsSync(shellDir)) {
+    const graph = new Map();
+    const roots = [];
+    for (const f of [...walkJs(shellDir), ...walkJs(path.join(root, "scripts"))]) {
+      const r = rel(f);
+      const { staticSpecs, dynamicSpecs } = extractImports(tokenize(fs.readFileSync(f, "utf8")));
+      const edges = [];
+      for (const { spec } of [...staticSpecs, ...dynamicSpecs]) {
+        const hit = resolveLocalTarget(f, spec);
+        if (hit) edges.push(hit);
+      }
+      graph.set(f, edges);
+      if (r === "shell/server.js" || r === "shell/wiring.gen.js" || r.startsWith("scripts/")) {
+        roots.push(f);
+      }
+    }
+    const reachable = new Set(roots);
+    const queue = [...roots];
+    while (queue.length > 0) {
+      const cur = queue.pop();
+      for (const next of graph.get(cur) ?? []) {
+        if (!reachable.has(next)) {
+          reachable.add(next);
+          queue.push(next);
+        }
+      }
+    }
     for (const f of walkDirAll(shellDir)) {
       const r = rel(f);
       if (r === "shell/server.js" || r === "shell/wiring.gen.js") continue;
-      if (!imported.has(f)) {
+      if (!imported.has(f) || !reachable.has(f)) {
         fail(4, `${r}: unreferenced file inside shell/ (import or delete)`, "G4_SHELL_ORPHAN");
       }
     }

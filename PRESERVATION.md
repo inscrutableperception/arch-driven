@@ -77,3 +77,13 @@ Node currently emits `ExperimentalWarning` for built-in `node:sqlite`. Promote
 3. A documented backup/restore drill verifies single-file `archive.sqlite`
    portability across target host OS/Node versions.
 
+### Safe SQLite Backup Procedure
+
+Never copy `archive.sqlite` directly while a server process is actively
+writing or a hot `-journal` file exists. Either:
+
+1. Stop the server cleanly so no writer or rollback journal remains, verify
+   integrity with `PRAGMA integrity_check;`, and copy the single file; **or**
+2. Create an atomic point-in-time snapshot with SQLite's online command:
+   `VACUUM INTO '/path/to/backup/archive.sqlite';`
+

@@ -123,6 +123,9 @@ export function runGraderProcess(
       }
     });
 
+    child.stdin.on("error", (err) => {
+      if (err?.code !== "EPIPE") finish(err);
+    });
     child.stdin.end(payload);
   });
 }
@@ -139,29 +142,31 @@ function isMainModule(metaUrl, argv1) {
 if (isMainModule(import.meta.url, process.argv[1])) {
   const chunks = [];
   let bytes = 0;
-  let overflow = false;
+  let failed = false;
+  const writeErrorAndExit = (message) => {
+    if (failed) return;
+    failed = true;
+    process.stdout.write(`${JSON.stringify({ error: message })}\n`, () => process.exit(1));
+  };
   process.stdin.on("data", (chunk) => {
+    if (failed) return;
     bytes += chunk.length;
     if (bytes > MAX_STDIO_BYTES) {
-      overflow = true;
+      writeErrorAndExit("Input exceeds size limit");
       process.stdin.destroy();
       return;
     }
     chunks.push(chunk);
   });
   process.stdin.on("end", () => {
-    if (overflow) {
-      process.stdout.write(`${JSON.stringify({ error: "Input exceeds size limit" })}\n`);
-      process.exit(1);
-    }
+    if (failed) return;
     try {
       const raw = Buffer.concat(chunks).toString("utf8");
       const input = JSON.parse(raw);
       const result = gradeSubmissionPure(input);
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } catch (err) {
-      process.stdout.write(`${JSON.stringify({ error: err instanceof Error ? err.message : String(err) })}\n`);
-      process.exit(1);
+      writeErrorAndExit(err instanceof Error ? err.message : String(err));
     }
   });
 }

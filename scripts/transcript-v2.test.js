@@ -61,10 +61,10 @@ test("grader.js preserves exact stdin/stdout JSON contract and exit codes", asyn
   assert.deepEqual(viaRunner, { passed: true, score: 1 });
 });
 
-test("shell/handlers/transcript/index.js grade_submission translates richer v2 cell payload <-> grader.js contract", async () => {
+test("shell/handlers/transcript/index.js grade_submission translates richer v3 cell payload <-> grader.js contract", async () => {
   const meta = { idempotencyKey: "k1", seq: 1, unitId: "transcript", attempt: 1 };
   const passed = await grade_submission(
-    { artifactId: "quiz-1", answer: "a", choice: "a", attempt: 1, maxAttempts: 3 },
+    { artifactId: "quiz-1", choice: "a", attempt: 1, maxAttempts: 3 },
     meta,
   );
   assert.equal(passed.ok, true);
@@ -72,15 +72,23 @@ test("shell/handlers/transcript/index.js grade_submission translates richer v2 c
   assert.equal(passed.score, 1);
   assert.equal(passed.attempt, 1);
   assert.match(passed.feedback, /Correct/);
+  assert.deepEqual(passed.nextEvent, {
+    type: "record_grade",
+    artifactId: "quiz-1",
+    attempt: 1,
+    passed: true,
+    score: 1,
+  });
   assert.deepEqual(passed.meta, meta);
 
   const failed = await grade_submission(
-    { artifactId: "quiz-1", answer: "a", choice: "b", attempt: 3, maxAttempts: 3 },
+    { artifactId: "quiz-1", choice: "b", attempt: 3, maxAttempts: 3 },
     meta,
   );
   assert.equal(failed.passed, false);
   assert.equal(failed.score, 0);
   assert.match(failed.feedback, /maximum attempts/i);
+  assert.equal(failed.nextEvent.passed, false);
 });
 
 test("shell/handlers/transcript/signer.js signs and verifies transcripts with built-in node:crypto Ed25519", () => {
@@ -183,35 +191,40 @@ test("end-to-end transcript v2: HTTP body parsing, state hydration, outbox grade
   const huge = await post("/transcript/submit", JSON.stringify({ pad: "x".repeat(70_000) }));
   assert.equal(huge.status, 413);
 
-  // Attempt 1 (wrong)
-  const r1 = await (await post("/transcript/submit", { artifactId: "q1", answer: "a", choice: "b" })).json();
+  // Attempt 1 (forged answer rejected by strict v3 schema).
+  const forged = await post("/transcript/submit", { artifactId: "q1", answer: "b", choice: "b" });
+  assert.equal(forged.status, 400);
+
+  // Attempt 1 (wrong) — server-side answer key decides grade.
+  const r1 = await (await post("/transcript/submit", { artifactId: "q1", choice: "b" })).json();
   assert.equal(r1.state.attempts, 1);
   assert.equal(r1.state.grade, "failed");
   assert.equal(r1.outbox.completed, 1);
 
   // Attempt 2 (wrong) — proves state hydrated from store.
-  const r2 = await (await post("/transcript/submit", { artifactId: "q1", answer: "a", choice: "c" })).json();
+  const r2 = await (await post("/transcript/submit", { artifactId: "q1", choice: "c" })).json();
   assert.equal(r2.state.attempts, 2);
   assert.equal(r2.state.grade, "failed");
 
-  // Attempt 3 (correct) — runs grader.js + Ed25519 sign_transcript.
-  const r3 = await (await post("/transcript/submit", { artifactId: "q1", answer: "a", choice: "a" })).json();
+  // Attempt 3 (correct) — runs grader.js -> record_grade -> Ed25519 sign_transcript.
+  const r3 = await (await post("/transcript/submit", { artifactId: "q1", choice: "a" })).json();
   assert.equal(r3.state.attempts, 3);
   assert.equal(r3.state.grade, "passed");
   assert.equal(r3.state.passed, true);
   assert.equal(r3.outbox.completed, 2);
 
   // Attempt 4 (blocked by MAX_ATTEMPTS = 3).
-  const r4 = await (await post("/transcript/submit", { artifactId: "q1", answer: "a", choice: "a" })).json();
+  const r4 = await (await post("/transcript/submit", { artifactId: "q1", choice: "a" })).json();
   assert.equal(r4.state.attempts, 3);
   assert.equal(r4.state.grade, "max_attempts");
   assert.equal(r4.outbox.processed, 0);
 
-  // Verify v1 -> v2 historical replay integrity via HTTP and direct store.
+  // Verify v1 -> v2 -> v3 historical replay integrity via HTTP and direct store.
+  // 1 seeded v1 + 3*(submit_attempt + record_grade) + 1 max_attempts = 8 envelopes.
   const verified = await (await fetch(`${baseUrl}/events/verify`)).json();
   assert.equal(verified.ok, true);
   assert.equal(verified.migrated, 1);
-  assert.equal(verified.count, 5);
+  assert.equal(verified.count, 8);
   assert.equal(verified.states.transcript.grade, "max_attempts");
   assert.equal(verified.states.transcript.attempts, 3);
 

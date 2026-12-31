@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 2,
   "state": { "status": "ok", "attempts": 3, "grade": "failed", "passed": false, "lastScore": 0 },
   "event": { "type": "submit_attempt", "artifactId": "quiz-1", "answer": "a", "choice": "a" },
   "context": { "available": {} },

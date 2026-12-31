@@ -74,39 +74,82 @@ export const UNITS = Object.freeze({
   "deps": [], step: step_1
   }),
   "transcript": Object.freeze({
-  "version": 2,
-  "schemaHash": "d22370b868fc50c4",
-  "schemaDigest": "a94fe937ba9f7c8149464b379ed0bea7cdac1fe4b7951a5b54cc3b203a19327d",
+  "version": 3,
+  "schemaHash": "f58d73ce3f02cad3",
+  "schemaDigest": "13da28faf732df8b9ee150ba95140981140adea0b974051fc46458143339a2b0",
   "in": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "type"
-    ],
-    "properties": {
-      "type": {
-        "type": "string",
-        "enum": [
-          "submit_attempt",
-          "reset"
-        ]
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "artifactId",
+          "choice"
+        ],
+        "properties": {
+          "type": {
+            "const": "submit_attempt"
+          },
+          "artifactId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "choice": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        }
       },
-      "artifactId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 64
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "artifactId",
+          "attempt",
+          "passed",
+          "score"
+        ],
+        "properties": {
+          "type": {
+            "const": "record_grade"
+          },
+          "artifactId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
       },
-      "answer": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 64
-      },
-      "choice": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 64
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "reset"
+          }
+        }
       }
-    }
+    ]
   },
   "out": {
     "type": "object",
@@ -134,6 +177,7 @@ export const UNITS = Object.freeze({
         "type": "string",
         "enum": [
           "idle",
+          "grading",
           "passed",
           "failed",
           "max_attempts"
@@ -159,7 +203,6 @@ export const UNITS = Object.freeze({
       "additionalProperties": false,
       "required": [
         "artifactId",
-        "answer",
         "choice",
         "attempt",
         "maxAttempts"
@@ -167,15 +210,13 @@ export const UNITS = Object.freeze({
       "properties": {
         "artifactId": {
           "type": "string",
-          "minLength": 1
-        },
-        "answer": {
-          "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 64
         },
         "choice": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 64
         },
         "attempt": {
           "type": "integer",
@@ -199,7 +240,8 @@ export const UNITS = Object.freeze({
       "properties": {
         "artifactId": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 64
         },
         "attempt": {
           "type": "integer",

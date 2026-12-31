@@ -49,7 +49,7 @@ function walkJs(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
     if (d.name === "node_modules" || d.name === ".git") return [];
     const full = path.join(dir, d.name);
-    return d.isDirectory() ? walkJs(full) : /\.(?:mjs|js)$/.test(d.name) ? [full] : [];
+    return d.isDirectory() ? walkJs(full) : /\.(?:mjs|cjs|js)$/.test(d.name) ? [full] : [];
   });
 }
 
@@ -210,7 +210,20 @@ export async function runCheck(
   runGate3(ctx);
   runGate4(ctx);
 
-  if (!hasGate1Error) {
+  const activeWaivers = resolveWaivers(charter.waivers, today, fail);
+  const matchWaiver = (err) => {
+    const rule = lookupDiagnosticRule(err.code);
+    const canWaive = rule ? rule.waivable !== false && err.gate !== 5 : false;
+    if (!canWaive) return null;
+    return activeWaivers.find((w) =>
+      w.gate === err.gate &&
+      (!w.code || w.code === err.code) &&
+      err.msg.includes(w.match),
+    ) ?? null;
+  };
+  const unwaivedGate1 = rawErrors.some((err) => err.gate === 1 && !matchWaiver(err));
+
+  if (!unwaivedGate1) {
     const explored = await exploreAll(root, { quiet: true });
     splitCandidates = explored.splitCandidates;
     for (const adv of explored.truncations ?? []) exploreAdvisories.push(adv);
@@ -232,14 +245,9 @@ export async function runCheck(
     }
   }
 
-  const activeWaivers = resolveWaivers(charter.waivers, today, fail);
   const remainingErrors = [];
   for (const err of rawErrors) {
-    const rule = lookupDiagnosticRule(err.code);
-    const canWaive = rule ? rule.waivable !== false && err.gate !== 5 : false;
-    const hit = canWaive
-      ? activeWaivers.find((w) => w.gate === err.gate && err.msg.includes(w.match))
-      : null;
+    const hit = matchWaiver(err);
     if (hit) hit.used = true;
     else remainingErrors.push(err);
   }

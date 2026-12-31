@@ -104,15 +104,26 @@ function parseUnitsFromWiringTokens(source) {
   return units;
 }
 
-export function readBaselineUnits(targetRoot = process.cwd()) {
+export function readBaselineUnits(targetRoot = process.cwd(), baseRef = "HEAD") {
   let source = "";
   try {
-    source = execFileSync("git", ["show", "HEAD:shell/wiring.gen.js"], {
+    source = execFileSync("git", ["show", `${baseRef}:shell/wiring.gen.js`], {
       cwd: targetRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
   } catch {
+    if (baseRef && baseRef !== "HEAD") {
+      try {
+        execFileSync("git", ["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`], {
+          cwd: targetRoot,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        return {};
+      } catch {
+        throw new Error(`Cannot resolve baseline ref "${baseRef}"`);
+      }
+    }
     const localWiring = path.join(targetRoot, "shell", "wiring.gen.js");
     if (fs.existsSync(localWiring)) {
       source = fs.readFileSync(localWiring, "utf8");
@@ -256,9 +267,19 @@ export function buildWiringSource(targetRoot = process.cwd()) {
 }
 
 export function parseEnvKeysFromSource(src) {
-  const m = src.match(/ENV_KEYS\s*=\s*Object\.freeze\(\[([\s\S]*?)\]\)/);
-  if (!m) return null;
-  return [...m[1].matchAll(/"([A-Z0-9_]+)"|'([A-Z0-9_]+)'/g)].map((hit) => hit[1] ?? hit[2]);
+  const tokens = tokenize(src);
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].kind !== "ident" || tokens[i].value !== "ENV_KEYS") continue;
+    let j = i + 1;
+    while (j < tokens.length && tokens[j].value !== "[" && tokens[j].value !== ";") j++;
+    if (tokens[j]?.value !== "[") continue;
+    const keys = [];
+    for (let k = j + 1; k < tokens.length && tokens[k].value !== "]"; k++) {
+      if (tokens[k].kind === "string") keys.push(tokens[k].value);
+    }
+    return keys;
+  }
+  return null;
 }
 
 export function parseEnvExampleKeys(src) {

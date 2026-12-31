@@ -27,8 +27,11 @@ jobs:
             if [ -z "$EVENT_BEFORE" ] || [ "$EVENT_BEFORE" = "0000000000000000000000000000000000000000" ] || ! git rev-parse --verify --quiet "${EVENT_BEFORE}^{commit}" >/dev/null; then
               if git rev-parse --verify --quiet HEAD~1 >/dev/null; then
                 BASE_REF="HEAD~1"
-              else
+              elif [ "$(git rev-list --count HEAD)" -eq 1 ]; then
                 BASE_REF="HEAD"
+              else
+                echo "Unable to determine push baseline ref (EVENT_BEFORE='$EVENT_BEFORE')" >&2
+                exit 1
               fi
             else
               BASE_REF="$EVENT_BEFORE"
@@ -49,6 +52,8 @@ jobs:
             .github/workflows \
             .githooks \
             scripts \
+            shell \
+            kernel/upcast.js \
             AGENTS.md \
             package.json \
             ':(glob)cells/*/contract.json' \

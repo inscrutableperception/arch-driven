@@ -1,7 +1,13 @@
 import { createServer } from "node:http";
 import { assertSchema } from "../kernel/validate.js";
 import { assertStoragePageShape, createStorage } from "./storage.js";
-import { createShutdownHandler, isMainModule, loadUnitState, runDispatch, runRecoverOutbox } from "./runtime.js";
+import {
+  createShutdownHandler,
+  httpErrorStatus,
+  isMainModule,
+  runDispatch,
+  runRecoverOutbox,
+} from "./runtime.js";
 import { UNITS, ROUTES, RETIRED_UNITS } from "./wiring.gen.js";
 import { env } from "./env.js";
 
@@ -42,9 +48,7 @@ function readJsonBody(req) {
       if (bytes <= MAX_BODY_BYTES) chunks.push(chunk);
     });
     req.on("end", () => {
-      if (bytes > MAX_BODY_BYTES) {
-        return reject(httpError(413, `Request body exceeds ${MAX_BODY_BYTES} bytes`));
-      }
+      if (bytes > MAX_BODY_BYTES) return reject(httpError(413, `Request body exceeds ${MAX_BODY_BYTES} bytes`));
       if (bytes === 0) return resolve({});
       try {
         resolve(assertSchema(OBJECT_BODY_SCHEMA, JSON.parse(Buffer.concat(chunks).toString("utf8")), "body"));
@@ -76,9 +80,9 @@ const GET_ROUTES = {
 const CELL_ROUTES = new Map(ROUTES.map((rt) => [`${rt.method} ${rt.path}`, rt]));
 
 async function handleRequest(req, res) {
-  const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  const builtin = req.method === "GET" ? GET_ROUTES[url.pathname] : undefined;
   try {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const builtin = req.method === "GET" ? GET_ROUTES[url.pathname] : undefined;
     if (builtin) {
       const [status, body] = builtin(url);
       return sendJson(res, status, body);
@@ -86,25 +90,24 @@ async function handleRequest(req, res) {
     const cellRoute = CELL_ROUTES.get(`${req.method} ${url.pathname}`);
     if (cellRoute) {
       const body = req.method === "GET" ? {} : await readJsonBody(req);
-      const prevState = loadUnitState(defaultStore, cellRoute.unitId);
-      const result = await dispatch(cellRoute.unitId, { ...body, type: cellRoute.eventType }, { prevState });
-      return sendJson(res, 200, result);
+      const result = await dispatch(cellRoute.unitId, { ...body, type: cellRoute.eventType }, { loadState: true });
+      const status = result?.outbox?.failed > 0 ? 500 : 200;
+      return sendJson(res, status, result);
     }
     return sendJson(res, 404, { status: "not_found" });
   } catch (err) {
-    return sendJson(res, err.statusCode ?? 500, { ok: false, error: err.message });
+    return sendJson(res, httpErrorStatus(err), { ok: false, error: err.message });
   }
 }
 
 const server = createServer(handleRequest);
 if (isMainModule(import.meta.url, process.argv[1])) {
+  if (defaultStore) await recoverOutbox(defaultStore);
+  const shutdown = createShutdownHandler(server, defaultStore);
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
   server.listen(env.port, env.host, () => {
     const addr = server.address();
-    const actualPort = typeof addr === "object" && addr ? addr.port : env.port;
-    console.log(`Listening on http://${env.host}:${actualPort}`);
+    console.log(`Listening on http://${env.host}:${addr?.port ?? env.port}`);
   });
 }
-
-const shutdown = createShutdownHandler(server, defaultStore);
-process.once("SIGTERM", () => shutdown("SIGTERM"));
-process.once("SIGINT", () => shutdown("SIGINT"));

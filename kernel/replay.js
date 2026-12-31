@@ -96,6 +96,33 @@ export function createEnvelope({
   };
 }
 
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+function isLeapYear(y) {
+  return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+}
+
+function isValidIsoTimestamp(value) {
+  if (typeof value !== "string") return false;
+  const m = ISO_TIMESTAMP_RE.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
+  const daysInMonth = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day < 1 || day > daysInMonth[month - 1]) return false;
+  if (m[7]) {
+    const tzH = Number(m[8]);
+    const tzM = Number(m[9]);
+    if (tzH > 23 || tzM > 59) return false;
+  }
+  return true;
+}
+
 function verifyEnvelope(envelope, expectedSeq, expectedPrevHash) {
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
     return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: envelope must be a plain object` };
@@ -111,6 +138,30 @@ function verifyEnvelope(envelope, expectedSeq, expectedPrevHash) {
     if (!Object.hasOwn(envelope, field)) {
       return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: missing required field "${field}"` };
     }
+  }
+  if (typeof envelope.unitId !== "string" || envelope.unitId.length === 0) {
+    return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: invalid unitId` };
+  }
+  if (!Number.isInteger(envelope.schemaVersion) || envelope.schemaVersion < 1) {
+    return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: invalid schemaVersion` };
+  }
+  if (typeof envelope.schemaHash !== "string" || envelope.schemaHash.length === 0) {
+    return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: invalid schemaHash` };
+  }
+  if (!isValidIsoTimestamp(envelope.timestamp)) {
+    return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: invalid ISO-8601 timestamp` };
+  }
+  if (!Array.isArray(envelope.effects)) {
+    return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: effects must be an array` };
+  }
+  if (envelope.prevHash !== null && (typeof envelope.prevHash !== "string" || !FULL_SHA256_RE.test(envelope.prevHash))) {
+    return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: invalid prevHash format` };
+  }
+  if (typeof envelope.stateHash !== "string" || !FULL_SHA256_RE.test(envelope.stateHash)) {
+    return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: invalid stateHash format` };
+  }
+  if (typeof envelope.entryHash !== "string" || !FULL_SHA256_RE.test(envelope.entryHash)) {
+    return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: invalid entryHash format` };
   }
   if (envelope.schemaDigest !== undefined && (typeof envelope.schemaDigest !== "string" || !FULL_SHA256_RE.test(envelope.schemaDigest))) {
     return { ok: false, seq: expectedSeq, error: `seq ${expectedSeq}: invalid schemaDigest format` };
@@ -253,8 +304,10 @@ export function replayLog(
       return { ok: false, seq, error: `seq ${seq}: invalid output state -> ${outErrs.join("; ")}` };
     }
 
+    const digestMatches =
+      envelope.schemaDigest === undefined || unit.schemaDigest === undefined || envelope.schemaDigest === unit.schemaDigest;
     const sameContract =
-      envelope.schemaVersion === unit.version && envelope.schemaHash === unit.schemaHash;
+      envelope.schemaVersion === unit.version && envelope.schemaHash === unit.schemaHash && digestMatches;
     if (sameContract) {
       const actualStateHash = sha256Hex(res.state);
       if (actualStateHash !== envelope.stateHash) {
@@ -262,6 +315,13 @@ export function replayLog(
           ok: false,
           seq,
           error: `seq ${seq}: stateHash mismatch for ${envelope.unitId} (non-deterministic step or corrupted state digest)`,
+        };
+      }
+      if (canonicalJson(res.effects ?? []) !== canonicalJson(envelope.effects)) {
+        return {
+          ok: false,
+          seq,
+          error: `seq ${seq}: effects mismatch for ${envelope.unitId} (non-deterministic step or tampered effects)`,
         };
       }
     } else if (needsUpcast) {

@@ -1,36 +1,79 @@
 {
   "id": "transcript",
-  "version": 2,
+  "version": 3,
   "in": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "type"
-    ],
-    "properties": {
-      "type": {
-        "type": "string",
-        "enum": [
-          "submit_attempt",
-          "reset"
-        ]
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "artifactId",
+          "choice"
+        ],
+        "properties": {
+          "type": {
+            "const": "submit_attempt"
+          },
+          "artifactId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "choice": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        }
       },
-      "artifactId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 64
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "artifactId",
+          "attempt",
+          "passed",
+          "score"
+        ],
+        "properties": {
+          "type": {
+            "const": "record_grade"
+          },
+          "artifactId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
       },
-      "answer": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 64
-      },
-      "choice": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 64
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "reset"
+          }
+        }
       }
-    }
+    ]
   },
   "out": {
     "type": "object",
@@ -58,6 +101,7 @@
         "type": "string",
         "enum": [
           "idle",
+          "grading",
           "passed",
           "failed",
           "max_attempts"
@@ -83,7 +127,6 @@
       "additionalProperties": false,
       "required": [
         "artifactId",
-        "answer",
         "choice",
         "attempt",
         "maxAttempts"
@@ -91,15 +134,13 @@
       "properties": {
         "artifactId": {
           "type": "string",
-          "minLength": 1
-        },
-        "answer": {
-          "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 64
         },
         "choice": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 64
         },
         "attempt": {
           "type": "integer",
@@ -123,7 +164,8 @@
       "properties": {
         "artifactId": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 64
         },
         "attempt": {
           "type": "integer",
